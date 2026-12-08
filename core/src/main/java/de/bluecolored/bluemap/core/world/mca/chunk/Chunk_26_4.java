@@ -47,12 +47,16 @@ import java.util.function.Consumer;
 import static de.bluecolored.bluemap.core.world.mca.MCAUtil.ceilLog2;
 import static de.bluecolored.bluemap.core.world.mca.MCAUtil.chunkIndex16;
 import static de.bluecolored.bluemap.core.world.mca.MCAUtil.linearIndex16;
+import static de.bluecolored.bluemap.core.world.mca.MCAUtil.linearIndex4;
 
 /**
  * Changes from {@link Chunk_1_18}:
  * <ul>
  *     <li>Status -> status</li>
  *     <li>Biomes now use linearIndex16 instead of linearIndex4</li>
+ *     <li>Upgraded chunks that were only loaded as generation-neighbours are marked for retrogen:
+ *     status drops to noise_biomes, light is removed and the real biomes are in noise_biomes (linearIndex4),
+ *     but all blocks are kept</li>
  * </ul>
  */
 @SuppressWarnings("DuplicatedCode")
@@ -63,6 +67,7 @@ public class Chunk_26_4 extends MCAChunk {
 
     private final boolean generated;
     private final boolean hasLightData;
+    private final boolean retrogen;
     private final long inhabitedTime;
 
     private final int skyLight;
@@ -81,8 +86,10 @@ public class Chunk_26_4 extends MCAChunk {
     public Chunk_26_4(MCAWorld world, Data data) {
         super(world, data);
 
-        this.generated = !STATUS_EMPTY.equals(data.status);
-        this.hasLightData = STATUS_FULL.equals(data.status);
+        // retrogen-pending chunks are complete except for light and biomes, render them instead of dropping their tiles
+        this.retrogen = !STATUS_FULL.equals(data.status) && data.retrogen != null && STATUS_FULL.equals(data.retrogen.targetStatus);
+        this.generated = retrogen || !STATUS_EMPTY.equals(data.status);
+        this.hasLightData = retrogen || STATUS_FULL.equals(data.status);
         this.inhabitedTime = data.inhabitedTime;
 
         DimensionType dimensionType = getWorld().getDimensionType();
@@ -113,7 +120,7 @@ public class Chunk_26_4 extends MCAChunk {
             // load sections into ordered array
             this.sections = new Section[1 + max - min];
             for (SectionData sectionData : sectionsData) {
-                Section section = new Section(getWorld(), sectionData);
+                Section section = new Section(getWorld(), sectionData, retrogen);
                 int y = section.getSectionY();
 
                 if (min > y) min = y;
@@ -173,7 +180,7 @@ public class Chunk_26_4 extends MCAChunk {
 
     @Override
     public LightData getLightData(int x, int y, int z, LightData target) {
-        if (!hasLightData) return target.set(skyLight, 0);
+        if (!hasLightData || retrogen) return target.set(skyLight, 0);
 
         int sectionY = y >> 4;
         Section section = getSection(sectionY);
@@ -235,23 +242,28 @@ public class Chunk_26_4 extends MCAChunk {
         private final Biome[] biomePalette;
         private final PackedIntArrayAccess blocks;
         private final PackedIntArrayAccess biomes;
+        private final boolean noiseBiomes;
         private final byte[] blockLight;
         private final byte[] skyLight;
 
-        public Section(MCAWorld world, SectionData sectionData) {
+        public Section(MCAWorld world, SectionData sectionData, boolean retrogen) {
             this.sectionY = sectionData.y;
 
             this.blockPalette = sectionData.blockStates.palette;
 
-            this.biomePalette = new Biome[sectionData.biomes.palette.length];
+            // during retrogen "biomes" is only a placeholder
+            this.noiseBiomes = retrogen && sectionData.noiseBiomes != null;
+            BiomesData biomesData = noiseBiomes ? sectionData.noiseBiomes : sectionData.biomes;
+
+            this.biomePalette = new Biome[biomesData.palette.length];
             for (int i = 0; i < this.biomePalette.length; i++) {
-                Biome biome = world.getDataPack().getBiome(sectionData.biomes.palette[i]);
+                Biome biome = world.getDataPack().getBiome(biomesData.palette[i]);
                 if (biome == null) biome = Biome.DEFAULT;
                 this.biomePalette[i] = biome;
             }
 
             this.blocks = new PackedIntArrayAccess(sectionData.blockStates.data, BLOCKS_PER_SECTION);
-            this.biomes = new PackedIntArrayAccess(Math.max(ceilLog2(this.biomePalette.length), 1), sectionData.biomes.data);
+            this.biomes = new PackedIntArrayAccess(Math.max(ceilLog2(this.biomePalette.length), 1), biomesData.data);
 
             this.blockLight = sectionData.blockLight;
             this.skyLight = sectionData.skyLight;
@@ -274,7 +286,7 @@ public class Chunk_26_4 extends MCAChunk {
             if (biomePalette.length == 1) return biomePalette[0];
             if (biomePalette.length == 0) return Biome.DEFAULT;
 
-            int id = biomes.get(linearIndex16(x, y, z));
+            int id = biomes.get(noiseBiomes ? linearIndex4(x, y, z) : linearIndex16(x, y, z));
             if (id >= biomePalette.length) {
                 Logger.global.noFloodWarning("biome-palette-warning", "Got biome-palette id " + id + " but palette has size of " + biomePalette.length + ".");
                 return Biome.DEFAULT;
@@ -307,6 +319,8 @@ public class Chunk_26_4 extends MCAChunk {
     public static class Data extends MCAChunk.Data {
 
         private Key status = STATUS_EMPTY;
+
+        private @Nullable RetrogenData retrogen = null;
 
         @NBTName("InhabitedTime")
         private long inhabitedTime = 0;
@@ -349,6 +363,16 @@ public class Chunk_26_4 extends MCAChunk {
         private BlockStatesData blockStates = new BlockStatesData();
 
         private BiomesData biomes = new BiomesData();
+
+        private @Nullable BiomesData noiseBiomes = null;
+
+    }
+
+    @Getter
+    @SuppressWarnings("FieldMayBeFinal")
+    public static class RetrogenData {
+
+        private @Nullable Key targetStatus = null;
 
     }
 
