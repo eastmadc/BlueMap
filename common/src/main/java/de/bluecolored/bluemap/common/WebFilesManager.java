@@ -41,6 +41,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.*;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 public class WebFilesManager {
 
@@ -105,6 +107,26 @@ public class WebFilesManager {
 
     public boolean filesNeedUpdate() {
         return !Files.exists(webRoot.resolve("index.html"));
+    }
+
+    /**
+     * Checks if the index.html in the webroot differs from the bundled one.
+     * Script and style file names contain a hash of their content, so every other webapp build has another index.html.
+     */
+    public boolean filesOutdated() throws IOException {
+        Path index = webRoot.resolve("index.html");
+        if (!Files.exists(index)) return true;
+
+        URL zippedWebapp = getClass().getResource("/de/bluecolored/bluemap/webapp.zip");
+        if (zippedWebapp == null) throw new IOException("Failed to open bundled webapp.");
+
+        try (ZipInputStream zip = new ZipInputStream(zippedWebapp.openStream())) {
+            for (ZipEntry entry; (entry = zip.getNextEntry()) != null;) {
+                if (entry.getName().equals("index.html"))
+                    return !Arrays.equals(zip.readAllBytes(), Files.readAllBytes(index));
+            }
+        }
+        return true;
     }
 
     public void updateFiles() throws IOException {
