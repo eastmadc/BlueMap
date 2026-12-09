@@ -30,13 +30,20 @@ import de.bluecolored.bluemap.core.util.stream.CountingOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 
 @SuppressWarnings("unused")
 public class PRBMWriter implements Closeable {
 
     private static final int FORMAT_VERSION = 1;
+    private static final int FORMAT_VERSION_QUADS = 2;
     private static final int HEADER_BITS = 0b0_0_0_00111; // indexed (no) _ indices-type (-) _ endianness (little) _ attribute-nr (7)
+
+    // bytes per value, by attribute encoding
+    private static final int[] ENCODING_SIZE = { 0, 4, 0, 1, 2, 0, 4, 1, 2, 0, 4 };
 
     private static final int ATTRIBUTE_TYPE_FLOAT = 0;
     private static final int ATTRIBUTE_TYPE_INTEGER = 1 << 7;
@@ -58,12 +65,30 @@ public class PRBMWriter implements Closeable {
     private static final int ATTRIBUTE_ENCODING_UNSIGNED_32BIT_INT = 10;
 
     private final CountingOutputStream out;
+    private final boolean quads;
 
     public PRBMWriter(OutputStream out) {
+        this(out, false);
+    }
+
+    /**
+     * @param quads write format version 2 (see {@link #writeVersion2(byte[])}), which older webapps can not read
+     */
+    public PRBMWriter(OutputStream out, boolean quads) {
         this.out = new CountingOutputStream(out);
+        this.quads = quads;
     }
 
     public void write(ArrayTileModel model) throws IOException {
+        if (quads) {
+            Bytes version1 = new Bytes(model.size * 3 * 29 + 1024); // 29 bytes per vertex
+            try (PRBMWriter writer = new PRBMWriter(version1)) {
+                writer.write(model);
+            }
+            writeVersion2(version1.bytes);
+            return;
+        }
+
         out.write(FORMAT_VERSION); // version - 1 byte
         out.write(HEADER_BITS); // format info - 1 byte
         write3byteValue(model.size * 3); // number of values - 3 bytes
@@ -78,6 +103,124 @@ public class PRBMWriter implements Closeable {
         writeSunlightArray(model);
 
         writeMaterialGroups(model);
+    }
+
+    /**
+     * Writes a version 1 file, as {@link #write(ArrayTileModel)} creates it, as version 2.<br>
+     * Two neighbouring triangles (a,b,c),(a,c,d) become the 4 vertices a,b,c,d if they have the same material
+     * and their shared corners a and c are byte-identical in every attribute (the normal included).
+     * Every other triangle becomes a,b,c,c. The webapp draws the vertices 4q to 4q+3 as the triangles 0,1,2 and
+     * 0,2,3, so the geometry stays exactly the same (padding adds a zero-area triangle).
+     * Each attribute is then stored byte lane by byte lane (all first bytes, then all second bytes, ...),
+     * each byte as the difference to the same byte of the previous vertex, which gzip compresses much better.
+     * Material groups count indices, 6 per 4 vertices.
+     */
+    void writeVersion2(byte[] v1) throws IOException {
+        ByteBuffer in = ByteBuffer.wrap(v1).order(ByteOrder.LITTLE_ENDIAN);
+        if (v1[0] != FORMAT_VERSION || (v1[1] & 0xE0) != 0)
+            throw new IOException("Expected a little-endian, non-indexed version 1 file");
+
+        int attributeCount = v1[1] & 0x1F;
+        int values = (v1[2] & 0xFF) | (v1[3] & 0xFF) << 8 | (v1[4] & 0xFF) << 16;
+        int triangles = values / 3;
+
+        // attribute headers and data
+        int[] headerStart = new int[attributeCount], headerEnd = new int[attributeCount];
+        int[] dataStart = new int[attributeCount], width = new int[attributeCount];
+        int pos = 8, maxWidth = 0;
+        for (int a = 0; a < attributeCount; a++) {
+            headerStart[a] = pos;
+            while (v1[pos++] != 0); // name
+            int flags = v1[pos++] & 0xFF;
+            headerEnd[a] = pos;
+            width[a] = ENCODING_SIZE[flags & 0x0F] * (((flags >> 4) & 0x3) + 1);
+            maxWidth = Math.max(maxWidth, width[a]);
+            pos = (pos + 3) & ~3;
+            dataStart[a] = pos;
+            pos += width[a] * values;
+        }
+
+        // material groups: material, start, count, ... -1
+        int groups = (pos + 3) & ~3, groupCount = 0;
+        while (in.getInt(groups + groupCount * 12) != -1) groupCount++;
+        int[] groupOf = new int[triangles];
+        for (int g = 0; g < groupCount; g++) {
+            int start = in.getInt(groups + g * 12 + 4) / 3, count = in.getInt(groups + g * 12 + 8) / 3;
+            Arrays.fill(groupOf, start, start + count, g);
+        }
+
+        // pair triangles into quads, rows[v] is the version 1 vertex that becomes vertex v
+        int[] rows = new int[triangles * 4], quadsInGroup = new int[groupCount];
+        int vertexCount = 0;
+        for (int t = 0; t < triangles; ) {
+            int r = t * 3;
+            boolean quad = t + 1 < triangles && groupOf[t] == groupOf[t + 1] &&
+                    sameVertex(v1, dataStart, width, r, r + 3) &&
+                    sameVertex(v1, dataStart, width, r + 2, r + 4);
+            rows[vertexCount++] = r;
+            rows[vertexCount++] = r + 1;
+            rows[vertexCount++] = r + 2;
+            rows[vertexCount++] = quad ? r + 5 : r + 2;
+            quadsInGroup[groupOf[t]]++;
+            t += quad ? 2 : 1;
+        }
+
+        out.write(FORMAT_VERSION_QUADS);
+        out.write(v1[1]);
+        write3byteValue(vertexCount);
+        write3byteValue(0);
+
+        byte[] lanes = new byte[vertexCount * maxWidth];
+        for (int a = 0; a < attributeCount; a++) {
+            out.write(v1, headerStart[a], headerEnd[a] - headerStart[a]);
+            writePadding();
+
+            int w = width[a], data = dataStart[a], k = 0;
+            for (int lane = 0; lane < w; lane++) {
+                byte last = 0;
+                for (int v = 0; v < vertexCount; v++) {
+                    byte b = v1[data + rows[v] * w + lane];
+                    lanes[k++] = (byte) (b - last);
+                    last = b;
+                }
+            }
+            out.write(lanes, 0, k);
+        }
+
+        writePadding();
+        for (int g = 0, start = 0; g < groupCount; g++) {
+            write4byteValue(in.getInt(groups + g * 12));
+            write4byteValue(start);
+            write4byteValue(quadsInGroup[g] * 6);
+            start += quadsInGroup[g] * 6;
+        }
+        write4byteValue(-1);
+    }
+
+    // a growing byte array; unlike ByteArrayOutputStream not synchronized, the version 1 writer writes byte by byte
+    private static class Bytes extends OutputStream {
+
+        private byte[] bytes;
+        private int size;
+
+        Bytes(int capacity) {
+            this.bytes = new byte[capacity];
+        }
+
+        @Override
+        public void write(int b) {
+            if (size == bytes.length) bytes = Arrays.copyOf(bytes, size * 2);
+            bytes[size++] = (byte) b;
+        }
+
+    }
+
+    private static boolean sameVertex(byte[] v1, int[] dataStart, int[] width, int row1, int row2) {
+        for (int a = 0; a < dataStart.length; a++) {
+            int w = width[a], from1 = dataStart[a] + row1 * w, from2 = dataStart[a] + row2 * w;
+            if (!Arrays.equals(v1, from1, from1 + w, v1, from2, from2 + w)) return false;
+        }
+        return true;
     }
 
     @Override

@@ -105,6 +105,41 @@ function copyFromBuffer( sourceArrayBuffer, viewType, position, length, fromBigE
     return result;
 }
 
+// version 2 stores each attribute byte lane by byte lane, each byte as the difference to the same byte of the previous vertex
+function copyFromLanes( array, pos, viewType, cardinality, valuesNumber, fromBigEndian ) {
+    let width = viewType.BYTES_PER_ELEMENT * cardinality,
+        bytes = new Uint8Array( width * valuesNumber );
+
+    if ( pos + bytes.length > array.length ) {
+        throw new Error( 'PRWM decoder: Attribute data exceeds the file' );
+    }
+
+    for ( let lane = 0; lane < width; lane ++ ) {
+        let value = 0;
+        for ( let i = lane; i < bytes.length; i += width ) {
+            value = bytes[ i ] = ( value + array[ pos ++ ] ) & 0xFF;
+        }
+    }
+
+    return copyFromBuffer( bytes.buffer, viewType, 0, cardinality * valuesNumber, fromBigEndian );
+}
+
+// version 2 has 4 vertices per quad, drawn as the triangles 0,1,2 and 0,2,3
+function quadIndices( valuesNumber ) {
+    let indices = valuesNumber > 65536 ? new Uint32Array( valuesNumber * 1.5 ) : new Uint16Array( valuesNumber * 1.5 );
+
+    for ( let v = 0, i = 0; v < valuesNumber; v += 4 ) {
+        indices[ i ++ ] = v;
+        indices[ i ++ ] = v + 1;
+        indices[ i ++ ] = v + 2;
+        indices[ i ++ ] = v;
+        indices[ i ++ ] = v + 2;
+        indices[ i ++ ] = v + 3;
+    }
+
+    return indices;
+}
+
 /**
  * @param buffer {ArrayBuffer}
  * @param offset {number}
@@ -138,8 +173,12 @@ function decodePrwm( buffer, offset ) {
 
     if ( version === 0 ) {
         throw new Error( 'PRWM decoder: Invalid format version: 0' );
-    } else if ( version !== 1 ) {
+    } else if ( version !== 1 && version !== 2 ) {
         throw new Error( 'PRWM decoder: Unsupported format version: ' + version );
+    }
+
+    if ( version === 2 && ( indexedGeometry || valuesNumber % 4 !== 0 ) ) {
+        throw new Error( 'PRWM decoder: Version 2 needs a non-indexed geometry with 4 vertices per quad' );
     }
 
     if ( ! indexedGeometry ) {
@@ -195,7 +234,9 @@ function decodePrwm( buffer, offset ) {
         // padding to next multiple of 4
         pos = Math.ceil( pos / 4 ) * 4;
 
-        values = copyFromBuffer( buffer, arrayType, pos + offset, cardinality * valuesNumber, bigEndian );
+        values = version === 2 ?
+            copyFromLanes( array, pos, arrayType, cardinality, valuesNumber, bigEndian ) :
+            copyFromBuffer( buffer, arrayType, pos + offset, cardinality * valuesNumber, bigEndian );
 
         pos += arrayType.BYTES_PER_ELEMENT * cardinality * valuesNumber;
 
@@ -207,7 +248,7 @@ function decodePrwm( buffer, offset ) {
         };
     }
 
-    indices = null;
+    indices = version === 2 ? quadIndices( valuesNumber ) : null;
     if ( indexedGeometry ) {
         pos = Math.ceil( pos / 4 ) * 4;
         indices = copyFromBuffer(
