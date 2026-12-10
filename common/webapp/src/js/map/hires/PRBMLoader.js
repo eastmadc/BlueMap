@@ -232,10 +232,11 @@ function fillQuadIndices( indices ) {
 }
 
 /**
+ * Decodes a tile without three.js, so it also runs in a worker. A version 2 tile's index is left to createGeometry.
  * @param buffer {ArrayBuffer}
  * @param offset {number}
  */
-function decodePrwm( buffer, offset ) {
+export function decodePrwm( buffer, offset ) {
     offset = offset || 0;
 
     let array = new Uint8Array( buffer, offset ),
@@ -350,7 +351,7 @@ function decodePrwm( buffer, offset ) {
         };
     }
 
-    indices = version === 2 ? quadIndices( valuesNumber ) : null;
+    indices = null;
     if ( indexedGeometry ) {
         pos = Math.ceil( pos / 4 ) * 4;
         indices = copyFromBuffer(
@@ -381,6 +382,7 @@ function decodePrwm( buffer, offset ) {
 
     return {
         version: version,
+        valuesNumber: valuesNumber,
         attributes: attributes,
         indices: indices,
         groups: groups,
@@ -421,8 +423,15 @@ export class PRBMLoader {
     }
 
     parse ( arrayBuffer, offset ) {
-        let data = decodePrwm( arrayBuffer, offset ),
-            attributesKey = Object.keys( data.attributes ),
+        return this.createGeometry( decodePrwm( arrayBuffer, offset ) );
+    }
+
+    /**
+     * @param data the result of decodePrwm, also as a worker sends it back
+     */
+    createGeometry ( data ) {
+        let attributesKey = Object.keys( data.attributes ),
+            indices = data.version === 2 ? quadIndices( data.valuesNumber ) : data.indices,
             bufferGeometry = new BufferGeometry(),
             attribute,
             bufferAttribute,
@@ -435,8 +444,8 @@ export class PRBMLoader {
             bufferGeometry.setAttribute( attributesKey[ i ], bufferAttribute );
         }
 
-        if ( data.indices !== null ) {
-            bufferGeometry.setIndex( new BufferAttribute( data.indices, 1 ) );
+        if ( indices !== null ) {
+            bufferGeometry.setIndex( new BufferAttribute( indices, 1 ) );
         }
 
         bufferGeometry.groups = data.groups;
