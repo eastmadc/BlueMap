@@ -108,27 +108,117 @@ function copyFromBuffer( sourceArrayBuffer, viewType, position, length, fromBigE
 // version 2 stores each attribute byte lane by byte lane, each byte as the difference to the same byte of the previous vertex
 function copyFromLanes( array, pos, viewType, cardinality, valuesNumber, fromBigEndian ) {
     let width = viewType.BYTES_PER_ELEMENT * cardinality,
-        bytes = new Uint8Array( width * valuesNumber );
+        length = width * valuesNumber;
 
-    if ( pos + bytes.length > array.length ) {
+    if ( pos + length > array.length ) {
         throw new Error( 'PRWM decoder: Attribute data exceeds the file' );
     }
 
-    for ( let lane = 0; lane < width; lane ++ ) {
-        let value = 0;
-        for ( let i = lane; i < bytes.length; i += width ) {
-            value = bytes[ i ] = ( value + array[ pos ++ ] ) & 0xFF;
+    let words = new Uint32Array( length / 4 ); // valuesNumber is a multiple of 4
+
+    if ( isBigEndianPlatform() || ( width % 4 !== 0 && width !== 3 && width !== 1 ) ) {
+        let bytes = new Uint8Array( words.buffer );
+        for ( let lane = 0; lane < width; lane ++ ) {
+            let value = 0;
+            for ( let i = lane; i < length; i += width ) {
+                value = bytes[ i ] = ( value + array[ pos ++ ] ) & 0xFF;
+            }
         }
+    } else {
+        decodeLanes( new Uint32Array( array.buffer, array.byteOffset + pos, length / 4 ), width, valuesNumber / 4, words );
     }
 
-    return copyFromBuffer( bytes.buffer, viewType, 0, cardinality * valuesNumber, fromBigEndian );
+    return copyFromBuffer( words.buffer, viewType, 0, cardinality * valuesNumber, fromBigEndian );
 }
 
-// version 2 has 4 vertices per quad, drawn as the triangles 0,1,2 and 0,2,3
-function quadIndices( valuesNumber ) {
-    let indices = valuesNumber > 65536 ? new Uint32Array( valuesNumber * 1.5 ) : new Uint16Array( valuesNumber * 1.5 );
+// adds each byte of b to the same byte of a, without carry into the next byte
+function addBytes( a, b ) {
+    return ( ( a & 0x7F7F7F7F ) + ( b & 0x7F7F7F7F ) ) ^ ( ( a ^ b ) & 0x80808080 );
+}
 
-    for ( let v = 0, i = 0; v < valuesNumber; v += 4 ) {
+/**
+ * Undoes the byte lanes and differences 4 bytes at a time, on little-endian platforms.
+ * A word of lane l holds byte l of 4 vertices, a word of the result holds 4 bytes of one vertex.
+ * @param lanes {Uint32Array} the attribute data, lane after lane
+ * @param width {number} bytes per vertex: a multiple of 4, 3 or 1
+ * @param quads {number} vertices / 4, the words per lane
+ * @param out {Uint32Array}
+ */
+function decodeLanes( lanes, width, quads, out ) {
+    if ( width === 1 ) {
+        // even and odd bytes in 16-bit halves, so the running sums up to byte 1 and byte 3 are one multiplication
+        for ( let i = 0, carry = 0; i < quads; i ++ ) {
+            let word = lanes[ i ],
+                odd = ( word >>> 8 ) & 0x00FF00FF,
+                sums13 = Math.imul( ( word & 0x00FF00FF ) + odd, 0x10001 ) + carry,
+                sums02 = sums13 - odd;
+            out[ i ] = ( sums02 & 0x00FF00FF ) | ( ( sums13 & 0x00FF00FF ) << 8 );
+            carry = Math.imul( ( sums13 >>> 16 ) & 0xFF, 0x10001 );
+        }
+        return;
+    }
+
+    if ( width === 3 ) {
+        // as below with a zero 4th lane, then 4 vertices of 3 bytes go into 3 words
+        let l1 = lanes.subarray( quads ), l2 = lanes.subarray( 2 * quads );
+        for ( let i = 0, o = 0, sum = 0; i < quads; i ++ ) {
+            let w0 = lanes[ i ], w1 = l1[ i ], w2 = l2[ i ],
+                t0 = ( w0 & 0x00FF00FF ) | ( ( w1 & 0x00FF00FF ) << 8 ),
+                t1 = ( ( w0 >>> 8 ) & 0x00FF00FF ) | ( w1 & 0xFF00FF00 ),
+                t2 = w2 & 0x00FF00FF,
+                t3 = ( w2 >>> 8 ) & 0x00FF00FF,
+                v0 = sum = addBytes( sum, ( t0 & 0xFFFF ) | ( t2 << 16 ) ),
+                v1 = sum = addBytes( sum, ( t1 & 0xFFFF ) | ( t3 << 16 ) ),
+                v2 = sum = addBytes( sum, ( t0 >>> 16 ) | ( t2 & 0xFFFF0000 ) );
+            sum = addBytes( sum, ( t1 >>> 16 ) | ( t3 & 0xFFFF0000 ) );
+            out[ o ++ ] = v0 | ( v1 << 24 );
+            out[ o ++ ] = ( v1 >>> 8 ) | ( v2 << 16 );
+            out[ o ++ ] = ( v2 >>> 16 ) | ( sum << 8 );
+        }
+        return;
+    }
+
+    // 4 lanes at a time: transpose 4 vertices x 4 lanes, then add each vertex to the running sum
+    let groups = width / 4;
+    for ( let g = 0; g < groups; g ++ ) {
+        let l0 = lanes.subarray( 4 * g * quads ),
+            l1 = lanes.subarray( ( 4 * g + 1 ) * quads ),
+            l2 = lanes.subarray( ( 4 * g + 2 ) * quads ),
+            l3 = lanes.subarray( ( 4 * g + 3 ) * quads );
+
+        for ( let i = 0, o = g, sum = 0; i < quads; i ++ ) {
+            let w0 = l0[ i ], w1 = l1[ i ], w2 = l2[ i ], w3 = l3[ i ],
+                t0 = ( w0 & 0x00FF00FF ) | ( ( w1 & 0x00FF00FF ) << 8 ),
+                t1 = ( ( w0 >>> 8 ) & 0x00FF00FF ) | ( w1 & 0xFF00FF00 ),
+                t2 = ( w2 & 0x00FF00FF ) | ( ( w3 & 0x00FF00FF ) << 8 ),
+                t3 = ( ( w2 >>> 8 ) & 0x00FF00FF ) | ( w3 & 0xFF00FF00 );
+            out[ o ] = sum = addBytes( sum, ( t0 & 0xFFFF ) | ( t2 << 16 ) ); o += groups;
+            out[ o ] = sum = addBytes( sum, ( t1 & 0xFFFF ) | ( t3 << 16 ) ); o += groups;
+            out[ o ] = sum = addBytes( sum, ( t0 >>> 16 ) | ( t2 & 0xFFFF0000 ) ); o += groups;
+            out[ o ] = sum = addBytes( sum, ( t1 >>> 16 ) | ( t3 & 0xFFFF0000 ) ); o += groups;
+        }
+    }
+}
+
+// version 2 has 4 vertices per quad, drawn as the triangles 0,1,2 and 0,2,3.
+// That index is the same for every tile, so all tiles share the start of one array (nothing may change it).
+let quadIndices16 = null,
+    quadIndices32 = new Uint32Array( 0 );
+
+function quadIndices( valuesNumber ) {
+    let length = valuesNumber * 1.5;
+
+    if ( valuesNumber <= 65536 ) {
+        quadIndices16 ??= fillQuadIndices( new Uint16Array( 65536 * 1.5 ) );
+        return quadIndices16.subarray( 0, length );
+    }
+
+    if ( quadIndices32.length < length ) quadIndices32 = fillQuadIndices( new Uint32Array( length ) );
+    return quadIndices32.subarray( 0, length );
+}
+
+function fillQuadIndices( indices ) {
+    for ( let v = 0, i = 0; i < indices.length; v += 4 ) {
         indices[ i ++ ] = v;
         indices[ i ++ ] = v + 1;
         indices[ i ++ ] = v + 2;
