@@ -42,14 +42,28 @@ public class WebFilesManagerTest {
 
         webFilesManager.updateFiles();
         assertFalse(webFilesManager.filesOutdated());
+        assertFalse(webFilesManager.filesEdited());
 
         // an edited webapp is still the current one, it must not be overwritten on every start
         Files.writeString(webRoot.resolve("index.html"), "<html>edited</html>");
         assertFalse(webFilesManager.filesOutdated());
+        assertTrue(webFilesManager.filesEdited());
 
-        // a webapp from another BlueMap version
+        // an edited webapp from another BlueMap version
+        String checksums = Files.readString(webRoot.resolve(".webapp-checksum"));
+        Files.writeString(webRoot.resolve(".webapp-checksum"), "0" + checksums.substring(checksums.indexOf(' ')));
+        assertTrue(webFilesManager.filesOutdated());
+        assertTrue(webFilesManager.filesEdited());
+
+        // a webapp from another BlueMap version, that did not store the checksum of its index.html
         Files.writeString(webRoot.resolve(".webapp-checksum"), "0");
         assertTrue(webFilesManager.filesOutdated());
+        assertFalse(webFilesManager.filesEdited());
+
+        // updating writes the bundled webapp again
+        webFilesManager.updateFiles();
+        assertFalse(webFilesManager.filesOutdated());
+        assertFalse(webFilesManager.filesEdited());
     }
 
 }
