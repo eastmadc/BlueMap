@@ -41,6 +41,12 @@ public class PRBMWriterTest {
 
     @Test
     public void testVersion2() throws IOException {
+        // write a bigger tile first, so the reused per-thread buffers hold longer, different data
+        ArrayTileModel big = new ArrayTileModel(8);
+        big.add(8);
+        for (int f = 0; f < 8; f++) triangle(big, f, f % 3, f,0,0, f,1,0, f,1,1);
+        write(big, true);
+
         ArrayTileModel model = new ArrayTileModel(4);
         model.add(4);
         // a quad as two triangles (a,b,c),(a,c,d)
