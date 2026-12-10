@@ -448,7 +448,8 @@ export class PRBMLoader {
             bufferGeometry.setIndex( new BufferAttribute( indices, 1 ) );
         }
 
-        bufferGeometry.groups = data.groups;
+        // a copy: meshes of one tile url share data, and TileLoader changes the material index of version 2 groups per mesh
+        bufferGeometry.groups = data.groups.map( group => ( { ...group } ) );
         bufferGeometry.userData.prbmVersion = data.version;
 
         // integer positions: the mesh has to place them at origin + position * step
