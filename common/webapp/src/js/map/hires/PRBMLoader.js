@@ -440,6 +440,7 @@ export class PRBMLoader {
         }
 
         bufferGeometry.groups = data.groups;
+        bufferGeometry.userData.prbmVersion = data.version;
 
         // integer positions: the mesh has to place them at origin + position * step
         if ( data.grid !== null ) {

@@ -85,6 +85,10 @@ export class TileLoader {
                         }
 
                         let geometry = this.bufferGeometryLoader.parse(data);
+                        if (geometry.userData.prbmVersion === 2) {
+                            // version 2 tiles use the second half of the materials, see Map.createHiresMaterial
+                            for (let group of geometry.groups) group.materialIndex += this.material.length / 2;
+                        }
 
                         let object = new Mesh(geometry, this.material);
 

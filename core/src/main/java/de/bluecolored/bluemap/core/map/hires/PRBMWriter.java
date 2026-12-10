@@ -42,6 +42,9 @@ public class PRBMWriter implements Closeable {
     private static final int FORMAT_VERSION_QUADS = 2;
     private static final int HEADER_BITS = 0b0_0_0_00111; // indexed (no) _ indices-type (-) _ endianness (little) _ attribute-nr (7)
 
+    // version 2 stores uv as multiples of 1/UV_STEPS, which keeps the texel edges of power-of-two textures up to 32768 px exact
+    private static final int UV_STEPS = 32768;
+
     // bytes per value, by attribute encoding
     private static final int[] ENCODING_SIZE = { 0, 4, 0, 1, 2, 0, 4, 1, 2, 0, 4 };
 
@@ -90,32 +93,46 @@ public class PRBMWriter implements Closeable {
     public void write(ArrayTileModel model) throws IOException {
         if (quads) {
             Bytes version1 = SCRATCH.get().version1;
-            version1.reset(model.size * 3 * 29 + 1024); // 29 bytes per vertex
+            version1.reset(model.size * 3 * 28 + 1024); // at most 28 bytes per vertex
             try (PRBMWriter writer = new PRBMWriter(version1)) {
-                writer.write(model);
+                writer.writeVersion1(model, true);
             }
             writeVersion2(version1.bytes);
             return;
         }
 
+        writeVersion1(model, false);
+    }
+
+    /**
+     * @param packed write the attributes of version 2: uv in steps of 1/{@value UV_STEPS} and sunlight and blocklight
+     *               in one byte (see HiresVertexShader.js)
+     */
+    private void writeVersion1(ArrayTileModel model, boolean packed) throws IOException {
         out.write(FORMAT_VERSION); // version - 1 byte
-        out.write(HEADER_BITS); // format info - 1 byte
+        out.write(packed ? HEADER_BITS - 1 : HEADER_BITS); // format info - 1 byte
         write3byteValue(model.size * 3); // number of values - 3 bytes
         write3byteValue(0); // number of indices (0 for non-indexed) - 3 bytes
 
         writePositionArray(model);
         writeNormalArray(model);
         writeColorArray(model);
-        writeUvArray(model);
-        writeAoArray(model);
-        writeBlocklightArray(model);
-        writeSunlightArray(model);
+        if (packed) {
+            writeUvStepArray(model);
+            writeAoArray(model);
+            writeLightArray(model);
+        } else {
+            writeUvArray(model);
+            writeAoArray(model);
+            writeBlocklightArray(model);
+            writeSunlightArray(model);
+        }
 
         writeMaterialGroups(model);
     }
 
     /**
-     * Writes a version 1 file, as {@link #write(ArrayTileModel)} creates it, as version 2.<br>
+     * Writes a version 1 file, as {@link #writeVersion1(ArrayTileModel, boolean)} creates it, as version 2.<br>
      * Two neighbouring triangles (a,b,c),(a,c,d) become the 4 vertices a,b,c,d if they have the same material
      * and their shared corners a and c are byte-identical in every attribute (the normal included).
      * Every other triangle becomes a,b,c,c. The webapp draws the vertices 4q to 4q+3 as the triangles 0,1,2 and
@@ -390,6 +407,33 @@ public class PRBMWriter implements Closeable {
         }
     }
 
+    private void writeUvStepArray(ArrayTileModel model) throws IOException {
+        float[] uv = model.uv;
+        int uvSize = model.size * ArrayTileModel.FI_UV, i;
+
+        // uint16 if every value fits (always for uvs from 0 to 1), otherwise float32 in the same unit
+        boolean fits = true;
+        for (i = 0; i < uvSize && fits; i++) {
+            int steps = Math.round(uv[i] * UV_STEPS);
+            fits = steps >= 0 && steps <= 0xFFFF;
+        }
+
+        writeString("uv");
+        out.write(
+                ATTRIBUTE_TYPE_FLOAT |
+                ATTRIBUTE_NOT_NORMALIZED |
+                ATTRIBUTE_CARDINALITY_2D_VEC |
+                (fits ? ATTRIBUTE_ENCODING_UNSIGNED_16BIT_INT : ATTRIBUTE_ENCODING_SIGNED_32BIT_FLOAT)
+        );
+
+        writePadding();
+
+        for (i = 0; i < uvSize; i++) {
+            if (fits) write2byteValue(Math.round(uv[i] * UV_STEPS));
+            else writeFloat(uv[i] * UV_STEPS);
+        }
+    }
+
     private void writeAoArray(ArrayTileModel model) throws IOException {
         float[] ao = model.ao;
 
@@ -448,6 +492,27 @@ public class PRBMWriter implements Closeable {
             out.write(sunlight[i]);
             out.write(sunlight[i]);
             out.write(sunlight[i]);
+        }
+    }
+
+    private void writeLightArray(ArrayTileModel model) throws IOException {
+        byte[] sunlight = model.sunlight, blocklight = model.blocklight;
+
+        writeString("light");
+        out.write(
+                ATTRIBUTE_TYPE_FLOAT |
+                ATTRIBUTE_NOT_NORMALIZED |
+                ATTRIBUTE_CARDINALITY_SCALAR |
+                ATTRIBUTE_ENCODING_UNSIGNED_8BIT_INT
+        );
+
+        writePadding();
+
+        for (int i = 0; i < model.size; i++) {
+            int light = Math.clamp(sunlight[i], 0, 15) << 4 | Math.clamp(blocklight[i], 0, 15);
+            out.write(light);
+            out.write(light);
+            out.write(light);
         }
     }
 
