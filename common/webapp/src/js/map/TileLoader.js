@@ -23,7 +23,7 @@
  * THE SOFTWARE.
  */
 import {pathFromCoords} from "../util/Utils";
-import {BufferGeometryLoader, Mesh, Material} from "three";
+import {BufferGeometryLoader, Mesh, Material, Sphere, Vector3} from "three";
 import {decodePrwm, PRBMLoader} from "./hires/PRBMLoader";
 import {RevalidatingFileLoader} from "../util/RevalidatingFileLoader";
 
@@ -163,6 +163,18 @@ export class TileLoader {
                             tileZ * tileSize.z + translate.z + grid.origin[2] * scale.z
                         );
                         object.scale.set(scale.x * grid.step[0], grid.step[1], scale.z * grid.step[2]);
+                        if (geometry.userData.positionGrid) {
+                            // three.js scales the bounding sphere by the largest step (y's), up to 2x too big for culling: measure it in blocks
+                            geometry.computeBoundingBox();
+                            let center = geometry.boundingBox.getCenter(new Vector3()), position = geometry.attributes.position, radius = 0;
+                            for (let i = 0; i < position.count; i++) {
+                                let x = (position.getX(i) - center.x) * object.scale.x,
+                                    y = (position.getY(i) - center.y) * object.scale.y,
+                                    z = (position.getZ(i) - center.z) * object.scale.z;
+                                radius = Math.max(radius, x * x + y * y + z * z);
+                            }
+                            geometry.boundingSphere = new Sphere(center, Math.sqrt(radius) / Math.max(object.scale.x, object.scale.y, object.scale.z));
+                        }
 
                         object.userData.tileUrl = tileUrl;
                         object.userData.tileType = "hires";
