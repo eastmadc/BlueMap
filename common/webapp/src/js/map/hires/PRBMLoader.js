@@ -208,7 +208,8 @@ let quadIndices16 = null,
 function quadIndices( valuesNumber ) {
     let length = valuesNumber * 1.5;
 
-    if ( valuesNumber <= 65536 ) {
+    // below 65536: WebGL2 always treats the Uint16 index 65535 as a primitive restart
+    if ( valuesNumber < 65536 ) {
         quadIndices16 ??= fillQuadIndices( new Uint16Array( 65536 * 1.5 ) );
         return quadIndices16.subarray( 0, length );
     }
