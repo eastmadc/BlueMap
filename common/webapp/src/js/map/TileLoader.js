@@ -91,8 +91,14 @@ export class TileLoader {
                         let tileSize = this.tileSettings.tileSize;
                         let translate = this.tileSettings.translate;
                         let scale = this.tileSettings.scale;
-                        object.position.set(tileX * tileSize.x + translate.x, 0, tileZ * tileSize.z + translate.z);
-                        object.scale.set(scale.x, 1, scale.z);
+                        // version 2 tiles may store positions as integer steps of a grid: origin + position * step
+                        let grid = geometry.userData.positionGrid ?? {origin: [0, 0, 0], step: [1, 1, 1]};
+                        object.position.set(
+                            tileX * tileSize.x + translate.x + grid.origin[0] * scale.x,
+                            grid.origin[1],
+                            tileZ * tileSize.z + translate.z + grid.origin[2] * scale.z
+                        );
+                        object.scale.set(scale.x * grid.step[0], grid.step[1], scale.z * grid.step[2]);
 
                         object.userData.tileUrl = tileUrl;
                         object.userData.tileType = "hires";
