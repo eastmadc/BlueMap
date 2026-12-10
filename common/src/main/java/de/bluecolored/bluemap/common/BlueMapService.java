@@ -235,9 +235,9 @@ public class BlueMapService implements Closeable {
             // and BlueMap does not update a disabled webapp, or one with an edited index.html
             if (mapConfig.isHiresFormatV2() && webFilesManager.filesOutdated()) {
                 if (!config.getWebappConfig().isEnabled()) {
-                    Logger.global.logWarning("Map '" + id + "': Ignoring hires-format-v2, because the webapp is disabled " +
+                    Logger.global.logWarning("Map '" + id + "': Ignoring hires-format-v2 for now, because the webapp is disabled " +
                             "and the webapp files in the webroot are not the ones of this BlueMap version.\n" +
-                            "Enable the webapp, or update the webapp files (e.g. with the cli option -g).");
+                            "Enable the webapp for one start, or run the BlueMap CLI once with the option -g (and without -r).");
                     mapConfig.setHiresFormatV2(false);
                 } else if (webFilesManager.filesEdited()) {
                     Logger.global.logWarning("Map '" + id + "': Ignoring hires-format-v2 for now, because the index.html " +
