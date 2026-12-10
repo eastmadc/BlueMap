@@ -34,21 +34,22 @@ let decoderWorker = null, nextDecoderJob = 0;
 const decodedTiles = new WeakMap();
 
 function decodeTile(buffer) {
+    // look this up first: once the worker has the buffer, it is detached here and its version can't be read
+    let decoded = decodedTiles.get(buffer);
+    if (decoded) return decoded;
+
     // version 1 decodes to views of the file (~0.02 ms), there is nothing to move off the main thread
     if (new Uint8Array(buffer)[0] === 1) return decodePrwm(buffer);
 
-    let decoded = decodedTiles.get(buffer);
-    if (!decoded) {
-        decoded = getDecoderWorker().then(worker => {
-            if (!worker) return decodePrwm(buffer);
-            return new Promise((resolve, reject) => {
-                let id = nextDecoderJob++;
-                decoderJobs.set(id, {resolve, reject});
-                worker.postMessage({id, buffer}, [buffer]);
-            });
+    decoded = getDecoderWorker().then(worker => {
+        if (!worker) return decodePrwm(buffer);
+        return new Promise((resolve, reject) => {
+            let id = nextDecoderJob++;
+            decoderJobs.set(id, {resolve, reject});
+            worker.postMessage({id, buffer}, [buffer]);
         });
-        decodedTiles.set(buffer, decoded);
-    }
+    });
+    decodedTiles.set(buffer, decoded);
     return decoded;
 }
 
