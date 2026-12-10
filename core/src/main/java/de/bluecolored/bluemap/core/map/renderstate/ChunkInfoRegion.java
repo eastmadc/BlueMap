@@ -40,6 +40,10 @@ public class ChunkInfoRegion implements CellStorage.Cell {
     @NBTName("chunk-hashes")
     private int[] chunkHashes;
 
+    // Chunk.getContentHash() at the time of chunk-hashes, 0 if unknown. Older versions skip this tag.
+    @NBTName("content-hashes")
+    private int[] contentHashes;
+
     @Getter @Setter
     private transient boolean modified;
 
@@ -49,22 +53,31 @@ public class ChunkInfoRegion implements CellStorage.Cell {
     public void init() {
         if (chunkHashes == null || chunkHashes.length != CHUNKS_PER_REGION)
             chunkHashes = new int[CHUNKS_PER_REGION];
+        if (contentHashes == null || contentHashes.length != CHUNKS_PER_REGION)
+            contentHashes = new int[CHUNKS_PER_REGION];
     }
 
     public int get(int x, int z) {
         return chunkHashes[index(x, z)];
     }
 
-    public int set(int x, int z, int hash) {
+    public int getContentHash(int x, int z) {
+        return contentHashes[index(x, z)];
+    }
+
+    public void set(int x, int z, int hash, int contentHash) {
         int index = index(x, z);
-        int previous = chunkHashes[index];
-
-        chunkHashes[index] = hash;
-
-        if (previous != hash)
+        if (chunkHashes[index] != hash || contentHashes[index] != contentHash)
             modified = true;
 
-        return previous;
+        chunkHashes[index] = hash;
+        contentHashes[index] = contentHash;
+    }
+
+    public void clearContentHash(int x, int z) {
+        int index = index(x, z);
+        if (contentHashes[index] != 0) modified = true;
+        contentHashes[index] = 0;
     }
 
     private static int index(int x, int z) {

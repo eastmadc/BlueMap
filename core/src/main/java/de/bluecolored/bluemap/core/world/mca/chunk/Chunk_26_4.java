@@ -40,6 +40,7 @@ import de.bluecolored.bluenbt.NBTName;
 import lombok.Getter;
 import org.jetbrains.annotations.Nullable;
 
+import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -78,8 +79,12 @@ public class Chunk_26_4 extends MCAChunk {
 
     private final Map<Long, BlockEntity> blockEntities;
 
+    private final Data data;
+    private int contentHash;
+
     public Chunk_26_4(MCAWorld world, Data data) {
         super(world, data);
+        this.data = data;
 
         this.generated = !STATUS_EMPTY.equals(data.status);
         this.hasLightData = STATUS_FULL.equals(data.status);
@@ -220,6 +225,66 @@ public class Chunk_26_4 extends MCAChunk {
     @Override
     public void iterateBlockEntities(Consumer<BlockEntity> consumer) {
         blockEntities.values().forEach(consumer);
+    }
+
+    @Override
+    public int getContentHash() {
+        if (contentHash == 0) contentHash = contentHash(data);
+        return contentHash;
+    }
+
+    /**
+     * Hashes what the renderer can read: status, block-states, biomes, light, the ocean-floor heightmap (cave-detection)
+     * and the parsed block-entities. Not inhabited-time, ticks, the other heightmaps or block-entity contents like
+     * hopper and furnace items, which change on most chunk-saves without changing the map.
+     */
+    static int contentHash(Data data) {
+        long h = mix(0, STATUS_EMPTY.equals(data.status) ? 0 : STATUS_FULL.equals(data.status) ? 2 : 1);
+        h = mix(h, data.heightmaps.oceanFloor);
+        if (data.sections != null) {
+            for (SectionData section : data.sections) {
+                h = mix(h, section.y);
+                h = mix(h, section.blockStates.palette.length);
+                for (BlockState state : section.blockStates.palette) h = mix(h, state.toString());
+                h = mix(h, section.blockStates.data);
+                h = mix(h, section.biomes.palette.length);
+                for (Key biome : section.biomes.palette) h = mix(h, biome.getFormatted());
+                h = mix(h, section.biomes.data);
+                h = mix(h, section.blockLight);
+                h = mix(h, section.skyLight);
+            }
+        }
+        long blockEntities = 0; // summed, so their order in the file does not matter
+        for (BlockEntity be : data.blockEntities)
+            if (be != null) blockEntities += mix(mix(mix(mix(1, be.getX()), be.getY()), be.getZ()), be.toString());
+        h = mix(h, blockEntities);
+        int hash = (int) (h ^ h >>> 32);
+        return hash != 0 ? hash : 1;
+    }
+
+    private static long mix(long h, long value) {
+        return Long.rotateLeft(h ^ value * 0x9E3779B97F4A7C15L, 31) * 0xBF58476D1CE4E5B9L;
+    }
+
+    private static long mix(long h, long[] values) {
+        h = mix(h, values.length);
+        for (long value : values) h = mix(h, value);
+        return h;
+    }
+
+    private static long mix(long h, byte[] values) {
+        h = mix(h, values.length);
+        ByteBuffer buffer = ByteBuffer.wrap(values);
+        int i = 0;
+        for (; i + 8 <= values.length; i += 8) h = mix(h, buffer.getLong(i));
+        for (; i < values.length; i++) h = mix(h, values[i]);
+        return h;
+    }
+
+    private static long mix(long h, String value) {
+        h = mix(h, value.length());
+        for (int i = 0; i < value.length(); i++) h = mix(h, value.charAt(i));
+        return h;
     }
 
     private @Nullable Section getSection(int y) {
