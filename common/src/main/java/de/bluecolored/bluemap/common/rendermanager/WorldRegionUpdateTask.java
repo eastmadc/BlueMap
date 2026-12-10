@@ -35,6 +35,7 @@ import de.bluecolored.bluemap.core.map.renderstate.TileActionResolver.BoundsSitu
 import de.bluecolored.bluemap.core.map.renderstate.TileInfoRegion;
 import de.bluecolored.bluemap.core.map.renderstate.TileState;
 import de.bluecolored.bluemap.core.util.Grid;
+import de.bluecolored.bluemap.core.util.Key;
 import de.bluecolored.bluemap.core.world.Chunk;
 import de.bluecolored.bluemap.core.world.ChunkConsumer;
 import lombok.AllArgsConstructor;
@@ -42,6 +43,7 @@ import lombok.Getter;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Comparator;
 
 import static de.bluecolored.bluemap.core.map.renderstate.TileActionResolver.Action.DELETE;
@@ -57,7 +59,7 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
     private Vector2i chunkMin, chunkMax, chunksSize;
     private Vector2i tileMin, tileMax, tileSize;
 
-    private int[] chunkHashes;
+    private int[] chunkHashes, contentHashes;
     private ActionAndNextState[] tileActions;
 
     private volatile int nextTileX, nextTileZ;
@@ -118,6 +120,28 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
             cancel();
         }
 
+        // a re-saved chunk only counts as changed if its content-hash changed too
+        // (inhabited-time and rendered entities are not part of the hash, so then only timestamps count)
+        boolean useContentHash = map.getMapSettings().getMinInhabitedTime() <= 0 &&
+                map.getResourcePack().getEntityStates().keySet().stream()
+                        .allMatch(key -> key.getNamespace().equals(Key.BLUEMAP_NAMESPACE));
+        contentHashes = new int[chunkMaxCount];
+        for (int x = 0; x < chunksSize.getX(); x++) {
+            for (int z = 0; z < chunksSize.getY(); z++) {
+                int chunkX = chunkMin.getX() + x, chunkZ = chunkMin.getY() + z, i = chunkIndex(x, z);
+                int lastHash = map.getMapChunkState().get(chunkX, chunkZ);
+                if (chunkHashes[i] == lastHash)
+                    contentHashes[i] = map.getMapChunkState().getContentHash(chunkX, chunkZ);
+                else if (useContentHash && chunkHashes[i] != 0 && lastHash != 0) {
+                    try {
+                        contentHashes[i] = map.getWorld().getChunk(chunkX, chunkZ).getContentHash();
+                    } catch (RuntimeException ex) { // stays 0 (unknown), so the timestamp decides
+                        Logger.global.logDebug("Failed to hash chunk %d, %d: %s".formatted(chunkX, chunkZ, ex));
+                    }
+                }
+            }
+        }
+
         // check tile actions
         int tileMaxCount = tileSize.getX() * tileSize.getY();
         int tileRenderCount = 0;
@@ -130,7 +154,8 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
 
                 int tileIndex = tileIndex(x, z);
                 tileActions[tileIndex] = tileState.findActionAndNextState(
-                        force.test(tileState) || checkChunksHaveChanges(tile),
+                        force.test(tileState) || checkChunksHaveChanges(tile,
+                                tileState == TileState.RENDERED || tileState == TileState.RENDERED_EDGE),
                         checkTileBounds(tile)
                 );
 
@@ -140,6 +165,19 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
                     tileDeleteCount++;
             }
         }
+
+        // until complete() stores what these tiles get rendered from, no later task (after a cancel or crash) may skip
+        // a tile that reads the same chunks
+        for (int x = 0; x < tileSize.getX(); x++) {
+            for (int z = 0; z < tileSize.getY(); z++) {
+                if (tileActions[tileIndex(x, z)].action() != RENDER) continue;
+                int tileX = tileMin.getX() + x, tileZ = tileMin.getY() + z;
+                for (int chunkX = Math.max(tileGrid.getCellMinX(tileX, chunkGrid), chunkMin.getX()); chunkX <= Math.min(tileGrid.getCellMaxX(tileX, chunkGrid), chunkMax.getX()); chunkX++)
+                    for (int chunkZ = Math.max(tileGrid.getCellMinY(tileZ, chunkGrid), chunkMin.getY()); chunkZ <= Math.min(tileGrid.getCellMaxY(tileZ, chunkGrid), chunkMax.getY()); chunkZ++)
+                        map.getMapChunkState().clearContentHash(chunkX, chunkZ);
+            }
+        }
+        if (tileRenderCount > 0) map.getMapChunkState().save(); // before any tile is written, in case of a crash
 
         if (tileRenderCount >= tileMaxCount * 0.75)
             map.getWorld().preloadRegionChunks(regionPos.getX(), regionPos.getY());
@@ -152,13 +190,17 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
     }
 
     @Override
-    public void doWork() {
-        if (cancelled || completed) return;
+    public void doWork() throws InterruptedException {
+        if (cancelled) return;
 
         int tileX, tileZ;
 
         synchronized (this) {
-            if (cancelled || completed) return;
+            if (cancelled) return;
+            if (completed) {
+                if (atWork > 0) wait(100); // the last tiles are still rendering, see hasMoreWork()
+                return;
+            }
 
             tileX = nextTileX;
             tileZ = nextTileZ;
@@ -180,13 +222,16 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
             this.atWork++;
         }
 
-        processTile(tileX, tileZ);
+        try {
+            processTile(tileX, tileZ);
+        } finally { // also on an Error, or hasMoreWork() would stay true forever
+            synchronized (this) {
+                this.atWork--;
 
-        synchronized (this) {
-            this.atWork--;
-
-            if (atWork <= 0 && completed && !cancelled) {
-                complete();
+                if (atWork <= 0 && completed && !cancelled) {
+                    complete();
+                }
+                notifyAll();
             }
         }
     }
@@ -240,13 +285,25 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
 
         // save chunk-hashes
         if (chunkHashes != null) {
+            // a chunk saved again during this task may have been rendered from that newer save: forget its content-hash
+            try {
+                map.getWorld().getRegion(regionPos.getX(), regionPos.getY())
+                        .iterateAllChunks( (ChunkConsumer.ListOnly<Chunk>) (x, z, timestamp) -> {
+                            int i = chunkIndex(x - chunkMin.getX(), z - chunkMin.getY());
+                            if (timestamp != chunkHashes[i]) contentHashes[i] = 0;
+                        });
+            } catch (IOException ex) {
+                Arrays.fill(contentHashes, 0);
+            }
+
             for (int x = 0; x < chunksSize.getX(); x++) {
                 for (int z = 0; z < chunksSize.getY(); z++) {
-                    int hash = chunkHashes[chunkIndex(x, z)];
-                    map.getMapChunkState().set(chunkMin.getX() + x, chunkMin.getY() + z, hash);
+                    int i = chunkIndex(x, z);
+                    map.getMapChunkState().set(chunkMin.getX() + x, chunkMin.getY() + z, chunkHashes[i], contentHashes[i]);
                 }
             }
             chunkHashes = null;
+            contentHashes = null;
         }
 
         // update region last updated time
@@ -266,7 +323,9 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
     @Override
     @DebugDump
     public synchronized boolean hasMoreWork() {
-        return !completed && !cancelled;
+        // stays true until the last tile is done and complete() stored the chunk-state, so the next region-update
+        // (which may share border tiles and chunks) can not start before that
+        return (!completed || atWork > 0) && !cancelled;
     }
 
     @Override
@@ -307,11 +366,19 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
         return z * tileSize.getX() + x;
     }
 
-    private boolean checkChunksHaveChanges(Vector2i tile) {
+    /**
+     * @param useContentHashes whether a re-saved chunk with an unchanged content-hash counts as unchanged; only safe for
+     *                         a tile that is currently rendered from the stored chunk-state
+     */
+    private boolean checkChunksHaveChanges(Vector2i tile, boolean useContentHashes) {
         int     minX = tileGrid.getCellMinX(tile.getX(), chunkGrid),
                 maxX = tileGrid.getCellMaxX(tile.getX(), chunkGrid),
                 minZ = tileGrid.getCellMinY(tile.getY(), chunkGrid),
                 maxZ = tileGrid.getCellMaxY(tile.getY(), chunkGrid);
+
+        // a tile on the region border also reads chunks of the neighbouring region, which can render it from data
+        // newer than this region's chunk-state, so border tiles only go by timestamps
+        useContentHashes &= minX >= chunkMin.getX() && maxX <= chunkMax.getX() && minZ >= chunkMin.getY() && maxZ <= chunkMax.getY();
 
         for (int chunkX = minX; chunkX <= maxX; chunkX++) {
             for (int chunkZ = minZ; chunkZ <= maxZ; chunkZ++) {
@@ -323,10 +390,13 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
                         chunkX >= chunkMin.getX() && chunkX <= chunkMax.getX() &&
                         chunkZ >= chunkMin.getY() && chunkZ <= chunkMax.getY()
                 ) {
-                    int hash = chunkHashes[chunkIndex(dx, dz)];
-                    int lastHash = map.getMapChunkState().get(chunkX, chunkZ);
-
-                    if (lastHash != hash) return true;
+                    int i = chunkIndex(dx, dz);
+                    if (
+                            chunkHashes[i] != map.getMapChunkState().get(chunkX, chunkZ) && (
+                                    !useContentHashes || contentHashes[i] == 0 ||
+                                    contentHashes[i] != map.getMapChunkState().getContentHash(chunkX, chunkZ)
+                            )
+                    ) return true;
                 }
             }
         }

@@ -38,8 +38,16 @@ public class MapChunkState extends CellStorage<ChunkInfoRegion> {
         return cell(x >> SHIFT, z >> SHIFT).get(x, z);
     }
 
-    public synchronized int set(int x, int z, int hash) {
-        return cell(x >> SHIFT, z >> SHIFT).set(x, z, hash);
+    public int getContentHash(int x, int z) {
+        return cell(x >> SHIFT, z >> SHIFT).getContentHash(x, z);
+    }
+
+    public synchronized void set(int x, int z, int hash, int contentHash) {
+        cell(x >> SHIFT, z >> SHIFT).set(x, z, hash, contentHash);
+    }
+
+    public synchronized void clearContentHash(int x, int z) {
+        cell(x >> SHIFT, z >> SHIFT).clearContentHash(x, z);
     }
 
     @Override

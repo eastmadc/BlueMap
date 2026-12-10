@@ -82,4 +82,10 @@ public interface Chunk {
 
     default void iterateBlockEntities(Consumer<BlockEntity> consumer) { }
 
+    /**
+     * A hash of everything in this chunk that the map-renderer reads, or 0 if unknown.<br>
+     * Two chunks with the same non-zero hash render the same.
+     */
+    default int getContentHash() { return 0; }
+
 }
