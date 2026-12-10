@@ -113,8 +113,18 @@ public class WebFilesManager {
      * Uses the checksum that {@link #updateFiles()} writes, so edited webapp files don't count as outdated.
      */
     public boolean filesOutdated() throws IOException {
-        Path checksumFile = getWebappChecksumFile();
-        return !Files.exists(checksumFile) || !Files.readString(checksumFile).equals(getBundledWebappChecksum());
+        return !readWebappChecksums()[0].equals(getBundledWebappChecksum());
+    }
+
+    /**
+     * Checks if the index.html in the webroot was changed (e.g. by an admin) after {@link #updateFiles()} wrote it.
+     * Unknown (no checksum of it stored) counts as not changed.
+     */
+    public boolean filesEdited() throws IOException {
+        // shortcut: only index.html is checked, edits to other webapp files (e.g. lang-files) are still overwritten; checksum every file if that matters
+        Path index = webRoot.resolve("index.html");
+        String[] checksums = readWebappChecksums();
+        return checksums.length > 1 && Files.exists(index) && !checksums[1].equals(checksum(Files.readAllBytes(index)));
     }
 
     public void updateFiles() throws IOException {
@@ -123,7 +133,8 @@ public class WebFilesManager {
         // extract zip to webroot
         Files.createDirectories(webRoot);
         FileHelper.extractZipFile(zippedWebapp, webRoot, StandardCopyOption.REPLACE_EXISTING);
-        Files.writeString(getWebappChecksumFile(), getBundledWebappChecksum());
+        Files.writeString(getWebappChecksumFile(),
+                getBundledWebappChecksum() + " " + checksum(Files.readAllBytes(webRoot.resolve("index.html"))));
     }
 
     private Path getWebappChecksumFile() {
@@ -136,11 +147,23 @@ public class WebFilesManager {
         return zippedWebapp;
     }
 
+    /**
+     * The checksums of the bundled webapp and of the extracted index.html, as written by {@link #updateFiles()}.
+     */
+    private String[] readWebappChecksums() throws IOException {
+        Path checksumFile = getWebappChecksumFile();
+        return Files.exists(checksumFile) ? Files.readString(checksumFile).split(" ") : new String[] {""};
+    }
+
     private String getBundledWebappChecksum() throws IOException {
-        CRC32 crc = new CRC32();
         try (InputStream in = getBundledWebapp().openStream()) {
-            crc.update(in.readAllBytes());
+            return checksum(in.readAllBytes());
         }
+    }
+
+    private static String checksum(byte[] data) {
+        CRC32 crc = new CRC32();
+        crc.update(data);
         return Long.toHexString(crc.getValue());
     }
 
