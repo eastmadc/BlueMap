@@ -68,17 +68,33 @@ public class PRBMWriterTest {
         // version 1 vertex rows that make up the 12 version 2 vertices
         int[] rows = { 0, 1, 2, 5, 6, 7, 8, 8, 9, 10, 11, 11 };
         int v1Pos = 8;
-        for (int width : WIDTH) {
+        for (int a = 0; a < WIDTH.length; a++) {
+            int width = WIDTH[a];
             v1Pos = skipHeader(v1, v1Pos);
             in.position(skipHeader(v2, in.position()));
 
-            byte[] lanes = new byte[width * vertices];
-            in.get(lanes);
-            for (int lane = 0; lane < width; lane++) {
-                byte value = 0;
+            if (a == 0) {
+                // integer grid steps x, y, z, 0 (unsigned 16-bit) above the lowest whole block
+                assertEquals(0x38, v2[8 + "position".length() + 1]);
+                int[] origin = { in.getInt(), in.getInt(), in.getInt() };
+                float[] step = { in.getFloat(), in.getFloat(), in.getFloat() };
+                assertArrayEquals(new int[] { 0, 0, 0 }, origin);
+                assertArrayEquals(new float[] { 1 / 1024f, 1 / 512f, 1 / 1024f }, step);
+                ByteBuffer grid = ByteBuffer.wrap(lanes(in, 8, vertices)).order(ByteOrder.LITTLE_ENDIAN);
+                ByteBuffer original = ByteBuffer.wrap(v1).order(ByteOrder.LITTLE_ENDIAN);
                 for (int v = 0; v < vertices; v++) {
-                    value += lanes[lane * vertices + v];
-                    assertEquals(v1[v1Pos + rows[v] * width + lane], value, "vertex " + v + " byte " + lane);
+                    for (int c = 0; c < 3; c++) {
+                        float position = original.getFloat(v1Pos + (rows[v] * 3 + c) * 4);
+                        assertEquals(position, origin[c] + (grid.getShort(v * 8 + c * 2) & 0xFFFF) * step[c]);
+                    }
+                    assertEquals(0, grid.getShort(v * 8 + 6));
+                }
+            } else {
+                byte[] bytes = lanes(in, width, vertices);
+                for (int v = 0; v < vertices; v++) {
+                    for (int b = 0; b < width; b++) {
+                        assertEquals(v1[v1Pos + rows[v] * width + b], bytes[v * width + b], "vertex " + v + " byte " + b);
+                    }
                 }
             }
             v1Pos += width * 12;
@@ -93,11 +109,75 @@ public class PRBMWriterTest {
     }
 
     @Test
+    public void testVersion2GridPositions() throws IOException {
+        // off the grid, below y = 0 and on both sides of a tile edge: rounded to the same grid in every tile
+        float[] positions = {
+                -0.3f, -64.0004f, 31.99951f,
+                32.0004f, -63.001f, 0.000488f,
+                5.00049f, 20.5f, -0.9999f
+        };
+        assertArrayEquals(round(positions), positions(write(model(positions), true)));
+
+        // 200 blocks high does not fit 16 bits: rounded float positions
+        positions[4] = 136.3f;
+        byte[] v2 = write(model(positions), true);
+        assertEquals(0x21, v2[8 + "position".length() + 1]);
+        assertArrayEquals(round(positions), positions(v2));
+    }
+
+    @Test
     public void testEmptyModel() throws IOException {
         byte[] v1 = write(new ArrayTileModel(0), false), v2 = write(new ArrayTileModel(0), true);
         assertEquals(v1.length, v2.length);
         assertEquals(2, v2[0]);
         assertArrayEquals(Arrays.copyOfRange(v1, 1, v1.length), Arrays.copyOfRange(v2, 1, v2.length));
+    }
+
+    private static ArrayTileModel model(float... p) {
+        ArrayTileModel model = new ArrayTileModel(1);
+        model.add(1);
+        triangle(model, 0, 0, p);
+        return model;
+    }
+
+    private static float[] round(float[] p) {
+        float[] rounded = new float[p.length];
+        double[] grid = { 1024, 512, 1024 };
+        for (int i = 0; i < p.length; i++) rounded[i] = (float) (Math.rint(p[i] * grid[i % 3]) / grid[i % 3]);
+        return rounded;
+    }
+
+    // the first 3 positions of a version 2 file, decoded to floats
+    private static float[] positions(byte[] v2) {
+        ByteBuffer in = ByteBuffer.wrap(v2).order(ByteOrder.LITTLE_ENDIAN);
+        int flags = v2[8 + "position".length() + 1];
+        in.position(skipHeader(v2, 8));
+        float[] p = new float[9];
+        if (flags == 0x21) {
+            byte[] bytes = lanes(in, 12, 4);
+            ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(p);
+            return p;
+        }
+        int[] origin = { in.getInt(), in.getInt(), in.getInt() };
+        float[] step = { in.getFloat(), in.getFloat(), in.getFloat() };
+        ByteBuffer grid = ByteBuffer.wrap(lanes(in, 8, 4)).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < 9; i++)
+            p[i] = (float) (origin[i % 3] + (grid.getShort(i / 3 * 8 + i % 3 * 2) & 0xFFFF) * (double) step[i % 3]);
+        return p;
+    }
+
+    // undoes the byte lanes and their differences: the bytes of each vertex, vertex after vertex
+    private static byte[] lanes(ByteBuffer in, int width, int vertices) {
+        byte[] lanes = new byte[width * vertices], bytes = new byte[width * vertices];
+        in.get(lanes);
+        for (int lane = 0; lane < width; lane++) {
+            byte value = 0;
+            for (int v = 0; v < vertices; v++) {
+                value += lanes[lane * vertices + v];
+                bytes[v * width + lane] = value;
+            }
+        }
+        return bytes;
     }
 
     private static void triangle(ArrayTileModel model, int face, int material, float... p) {

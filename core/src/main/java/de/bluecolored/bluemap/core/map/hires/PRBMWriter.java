@@ -64,6 +64,10 @@ public class PRBMWriter implements Closeable {
     private static final int ATTRIBUTE_ENCODING_UNSIGNED_16BIT_INT = 8;
     private static final int ATTRIBUTE_ENCODING_UNSIGNED_32BIT_INT = 10;
 
+    // version 2 positions are rounded to steps of 1/1024 block (x, z) and 1/512 block (y), the same grid for every tile,
+    // so neighbouring tiles still share their edge vertices exactly; 1/512 keeps liquid faces (inset by 0.001) off the faces behind them
+    private static final double[] POSITION_GRID = { 1024, 512, 1024 };
+
     // reused per render-thread: version 2 needs a version 1 copy and index arrays of the whole tile, fresh ones per tile churn the GC
     // shortcut: keeps the largest tile seen (about 110 B per triangle) per thread; drop it if that memory ever matters
     private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
@@ -118,6 +122,9 @@ public class PRBMWriter implements Closeable {
      * 0,2,3, so the geometry stays exactly the same (padding adds a zero-area triangle).
      * Each attribute is then stored byte lane by byte lane (all first bytes, then all second bytes, ...),
      * each byte as the difference to the same byte of the previous vertex, which gzip compresses much better.
+     * Positions are rounded to {@link #POSITION_GRID} first. If the tile fits (64 blocks wide, 128 high), they are
+     * stored as the grid steps x, y, z, 0 above the tile's lowest whole block instead (unsigned 16-bit, the zero because
+     * Direct3D has no 3 x 16-bit vertex format), with that block (3 int32) and the step (3 float32) in front of the lanes.
      * Material groups count indices, 6 per 4 vertices.
      */
     void writeVersion2(byte[] v1) throws IOException {
@@ -178,16 +185,35 @@ public class PRBMWriter implements Closeable {
         write3byteValue(0);
 
         if (scratch.deltas.length < vertexCount) scratch.deltas = new byte[vertexCount];
+        if (scratch.grid.length < values * 8) scratch.grid = new byte[values * 8];
         byte[] deltas = scratch.deltas;
         for (int a = 0; a < attributeCount; a++) {
-            out.write(v1, headerStart[a], headerEnd[a] - headerStart[a]);
-            writePadding();
-
+            byte[] src = v1;
             int w = width[a], data = dataStart[a];
+            int[] origin = a == 0 ? toGrid(in, data, values, scratch.grid) : null;
+            if (origin != null) {
+                out.write(v1, headerStart[a], headerEnd[a] - headerStart[a] - 1); // name
+                out.write(
+                        ATTRIBUTE_TYPE_FLOAT |
+                        ATTRIBUTE_NOT_NORMALIZED |
+                        ATTRIBUTE_CARDINALITY_4D_VEC |
+                        ATTRIBUTE_ENCODING_UNSIGNED_16BIT_INT
+                );
+                writePadding();
+                for (int c = 0; c < 3; c++) write4byteValue(origin[c]);
+                for (int c = 0; c < 3; c++) writeFloat((float) (1 / POSITION_GRID[c]));
+                src = scratch.grid;
+                w = 8;
+                data = 0;
+            } else {
+                out.write(v1, headerStart[a], headerEnd[a] - headerStart[a]);
+                writePadding();
+            }
+
             for (int lane = 0; lane < w; lane++) {
                 byte last = 0;
                 for (int v = 0; v < vertexCount; v++) {
-                    byte b = v1[data + rows[v] * w + lane];
+                    byte b = src[data + rows[v] * w + lane];
                     deltas[v] = (byte) (b - last);
                     last = b;
                 }
@@ -205,10 +231,38 @@ public class PRBMWriter implements Closeable {
         write4byteValue(-1);
     }
 
+    /**
+     * Rounds the version 1 positions at {@code data} to {@link #POSITION_GRID} in place.
+     * Then puts the grid steps x, y, z, 0 above the tile's lowest whole block, as unsigned 16-bit integers,
+     * into {@code grid} (8 bytes per version 1 row), and returns that block; or null if the tile does not fit.
+     */
+    private static int[] toGrid(ByteBuffer in, int data, int values, byte[] grid) {
+        if (values == 0) return null;
+
+        double[] min = { Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY };
+        for (int i = 0; i < values * 3; i++) {
+            float rounded = (float) (Math.rint(in.getFloat(data + i * 4) * POSITION_GRID[i % 3]) / POSITION_GRID[i % 3]);
+            in.putFloat(data + i * 4, rounded);
+            min[i % 3] = Math.min(min[i % 3], rounded);
+        }
+        int[] origin = { (int) Math.floor(min[0]), (int) Math.floor(min[1]), (int) Math.floor(min[2]) };
+
+        ByteBuffer out = ByteBuffer.wrap(grid).order(ByteOrder.LITTLE_ENDIAN);
+        for (int r = 0; r < values; r++) {
+            for (int c = 0; c < 3; c++) {
+                double step = Math.rint((in.getFloat(data + (r * 3 + c) * 4) - (double) origin[c]) * POSITION_GRID[c]);
+                if (!(step >= 0 && step <= 0xFFFF)) return null; // also NaN
+                out.putShort(r * 8 + c * 2, (short) step);
+            }
+            out.putShort(r * 8 + 6, (short) 0);
+        }
+        return origin;
+    }
+
     private static class Scratch {
         final Bytes version1 = new Bytes();
         int[] groupOf = new int[0], rows = new int[0];
-        byte[] deltas = new byte[0];
+        byte[] deltas = new byte[0], grid = new byte[0];
     }
 
     // a growing byte array; unlike ByteArrayOutputStream not synchronized, the version 1 writer writes byte by byte

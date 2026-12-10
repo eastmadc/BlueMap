@@ -295,6 +295,7 @@ function decodePrwm( buffer, offset ) {
         values,
         indices,
         groups,
+        grid = null,
         next,
         i;
 
@@ -324,6 +325,16 @@ function decodePrwm( buffer, offset ) {
 
         // padding to next multiple of 4
         pos = Math.ceil( pos / 4 ) * 4;
+
+        if ( version === 2 && attributeName === 'position' && arrayType !== Float32Array ) {
+            // integer positions are steps of a grid: its origin (3 int32) and step (3 float32) come first
+            let view = new DataView( buffer, offset + pos, 24 );
+            grid = {
+                origin: [ 0, 4, 8 ].map( at => view.getInt32( at, ! bigEndian ) ),
+                step: [ 12, 16, 20 ].map( at => view.getFloat32( at, ! bigEndian ) )
+            };
+            pos += 24;
+        }
 
         values = version === 2 ?
             copyFromLanes( array, pos, arrayType, cardinality, valuesNumber, bigEndian ) :
@@ -372,7 +383,8 @@ function decodePrwm( buffer, offset ) {
         version: version,
         attributes: attributes,
         indices: indices,
-        groups: groups
+        groups: groups,
+        grid: grid
     };
 }
 
@@ -428,6 +440,11 @@ export class PRBMLoader {
         }
 
         bufferGeometry.groups = data.groups;
+
+        // integer positions: the mesh has to place them at origin + position * step
+        if ( data.grid !== null ) {
+            bufferGeometry.userData.positionGrid = data.grid;
+        }
 
         return bufferGeometry;
     }
