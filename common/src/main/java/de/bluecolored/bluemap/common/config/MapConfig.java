@@ -38,6 +38,7 @@ import de.bluecolored.bluemap.core.util.Key;
 import de.bluecolored.bluemap.core.world.WorldLoaderType;
 import lombok.AccessLevel;
 import lombok.Getter;
+import lombok.Setter;
 import org.jetbrains.annotations.Nullable;
 import org.spongepowered.configurate.ConfigurateException;
 import org.spongepowered.configurate.ConfigurationNode;
@@ -101,7 +102,7 @@ public class MapConfig implements MapSettings {
     private int lowresTileSize = 500;
     private int lodCount = 3;
     private int lodFactor = 5;
-    private boolean hiresFormatV2 = false;
+    @Setter private boolean hiresFormatV2 = false;
 
     /**
      * parse marker-config by converting it first from hocon to json and then loading it with MarkerGson

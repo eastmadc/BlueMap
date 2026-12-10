@@ -231,6 +231,14 @@ public class BlueMapService implements Closeable {
 
         try {
 
+            // BlueMap does not update a disabled webapp, and an older webapp stops loading hires tiles when it gets version 2 tiles
+            if (mapConfig.isHiresFormatV2() && !config.getWebappConfig().isEnabled() && webFilesManager.filesOutdated()) {
+                Logger.global.logWarning("Map '" + id + "': Ignoring hires-format-v2, because the webapp is disabled " +
+                        "and the webapp files in the webroot are not the ones of this BlueMap version.\n" +
+                        "Enable the webapp, or update the webapp files (e.g. with the cli option -g).");
+                mapConfig.setHiresFormatV2(false);
+            }
+
             Logger.global.logInfo("Loading map '" + id + "'...");
             BmMap map = new BmMap(
                     id,
