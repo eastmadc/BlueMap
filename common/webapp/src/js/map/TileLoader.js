@@ -24,8 +24,67 @@
  */
 import {pathFromCoords} from "../util/Utils";
 import {BufferGeometryLoader, Mesh, Material} from "three";
-import {PRBMLoader} from "./hires/PRBMLoader";
+import {decodePrwm, PRBMLoader} from "./hires/PRBMLoader";
 import {RevalidatingFileLoader} from "../util/RevalidatingFileLoader";
+
+const decoderJobs = new Map();
+let decoderWorker = null, nextDecoderJob = 0;
+
+// RevalidatingFileLoader gives every caller waiting on a url the same buffer: decode (and transfer) it only once
+const decodedTiles = new WeakMap();
+
+function decodeTile(buffer) {
+    // version 1 decodes to views of the file (~0.02 ms), there is nothing to move off the main thread
+    if (new Uint8Array(buffer)[0] === 1) return decodePrwm(buffer);
+
+    let decoded = decodedTiles.get(buffer);
+    if (!decoded) {
+        decoded = getDecoderWorker().then(worker => {
+            if (!worker) return decodePrwm(buffer);
+            return new Promise((resolve, reject) => {
+                let id = nextDecoderJob++;
+                decoderJobs.set(id, {resolve, reject});
+                worker.postMessage({id, buffer}, [buffer]);
+            });
+        });
+        decodedTiles.set(buffer, decoded);
+    }
+    return decoded;
+}
+
+/**
+ * @returns {Promise<Worker | null>} the decoder worker once its script runs, or null to decode on the main thread
+ */
+function getDecoderWorker() {
+    return decoderWorker ??= new Promise((resolve, reject) => {
+        let worker = new Worker(new URL("./hires/PRBMWorker.js", import.meta.url), {type: "module"});
+        worker.onerror = reject;
+        // tiles are transferred only once the worker script runs, so if it can't start no tile is lost
+        worker.onmessage = () => {
+            worker.onmessage = onDecoded;
+            worker.onerror = error => {
+                console.warn("Hires tile decoder worker failed, decoding on the main thread:", error);
+                decoderWorker = Promise.resolve(null);
+                worker.terminate();
+                decoderJobs.forEach(job => job.reject(error));
+                decoderJobs.clear();
+            };
+            resolve(worker);
+        };
+    }).catch(error => {
+        // e.g. no (module) Worker support, a file:// page, or a Content-Security-Policy without worker-src 'self'
+        console.warn("Hires tile decoder worker unavailable, decoding on the main thread:", error);
+        return null;
+    });
+}
+
+function onDecoded(event) {
+    let {id, data, error} = event.data,
+        job = decoderJobs.get(id);
+    decoderJobs.delete(id);
+    if (error !== undefined) job?.reject(new Error(error));
+    else job?.resolve(data);
+}
 
 export class TileLoader {
 
@@ -84,7 +143,7 @@ export class TileLoader {
                             return;
                         }
 
-                        let geometry = this.bufferGeometryLoader.parse(data);
+                        let geometry = this.bufferGeometryLoader.createGeometry(await decodeTile(data));
                         if (geometry.userData.prbmVersion === 2) {
                             // version 2 tiles use the second half of the materials, see Map.createHiresMaterial
                             for (let group of geometry.groups) group.materialIndex += this.material.length / 2;
