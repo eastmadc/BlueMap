@@ -64,6 +64,10 @@ public class PRBMWriter implements Closeable {
     private static final int ATTRIBUTE_ENCODING_UNSIGNED_16BIT_INT = 8;
     private static final int ATTRIBUTE_ENCODING_UNSIGNED_32BIT_INT = 10;
 
+    // reused per render-thread: version 2 needs a version 1 copy and index arrays of the whole tile, fresh ones per tile churn the GC
+    // shortcut: keeps the largest tile seen (about 110 B per triangle) per thread; drop it if that memory ever matters
+    private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
+
     private final CountingOutputStream out;
     private final boolean quads;
 
@@ -81,7 +85,8 @@ public class PRBMWriter implements Closeable {
 
     public void write(ArrayTileModel model) throws IOException {
         if (quads) {
-            Bytes version1 = new Bytes(model.size * 3 * 29 + 1024); // 29 bytes per vertex
+            Bytes version1 = SCRATCH.get().version1;
+            version1.reset(model.size * 3 * 29 + 1024); // 29 bytes per vertex
             try (PRBMWriter writer = new PRBMWriter(version1)) {
                 writer.write(model);
             }
@@ -127,14 +132,13 @@ public class PRBMWriter implements Closeable {
         // attribute headers and data
         int[] headerStart = new int[attributeCount], headerEnd = new int[attributeCount];
         int[] dataStart = new int[attributeCount], width = new int[attributeCount];
-        int pos = 8, maxWidth = 0;
+        int pos = 8;
         for (int a = 0; a < attributeCount; a++) {
             headerStart[a] = pos;
             while (v1[pos++] != 0); // name
             int flags = v1[pos++] & 0xFF;
             headerEnd[a] = pos;
             width[a] = ENCODING_SIZE[flags & 0x0F] * (((flags >> 4) & 0x3) + 1);
-            maxWidth = Math.max(maxWidth, width[a]);
             pos = (pos + 3) & ~3;
             dataStart[a] = pos;
             pos += width[a] * values;
@@ -143,14 +147,17 @@ public class PRBMWriter implements Closeable {
         // material groups: material, start, count, ... -1
         int groups = (pos + 3) & ~3, groupCount = 0;
         while (in.getInt(groups + groupCount * 12) != -1) groupCount++;
-        int[] groupOf = new int[triangles];
+        Scratch scratch = SCRATCH.get();
+        if (scratch.groupOf.length < triangles) scratch.groupOf = new int[triangles];
+        if (scratch.rows.length < triangles * 4) scratch.rows = new int[triangles * 4];
+        int[] groupOf = scratch.groupOf, rows = scratch.rows;
         for (int g = 0; g < groupCount; g++) {
             int start = in.getInt(groups + g * 12 + 4) / 3, count = in.getInt(groups + g * 12 + 8) / 3;
             Arrays.fill(groupOf, start, start + count, g);
         }
 
         // pair triangles into quads, rows[v] is the version 1 vertex that becomes vertex v
-        int[] rows = new int[triangles * 4], quadsInGroup = new int[groupCount];
+        int[] quadsInGroup = new int[groupCount];
         int vertexCount = 0;
         for (int t = 0; t < triangles; ) {
             int r = t * 3;
@@ -170,21 +177,22 @@ public class PRBMWriter implements Closeable {
         write3byteValue(vertexCount);
         write3byteValue(0);
 
-        byte[] lanes = new byte[vertexCount * maxWidth];
+        if (scratch.deltas.length < vertexCount) scratch.deltas = new byte[vertexCount];
+        byte[] deltas = scratch.deltas;
         for (int a = 0; a < attributeCount; a++) {
             out.write(v1, headerStart[a], headerEnd[a] - headerStart[a]);
             writePadding();
 
-            int w = width[a], data = dataStart[a], k = 0;
+            int w = width[a], data = dataStart[a];
             for (int lane = 0; lane < w; lane++) {
                 byte last = 0;
                 for (int v = 0; v < vertexCount; v++) {
                     byte b = v1[data + rows[v] * w + lane];
-                    lanes[k++] = (byte) (b - last);
+                    deltas[v] = (byte) (b - last);
                     last = b;
                 }
+                out.write(deltas, 0, vertexCount);
             }
-            out.write(lanes, 0, k);
         }
 
         writePadding();
@@ -197,14 +205,21 @@ public class PRBMWriter implements Closeable {
         write4byteValue(-1);
     }
 
+    private static class Scratch {
+        final Bytes version1 = new Bytes();
+        int[] groupOf = new int[0], rows = new int[0];
+        byte[] deltas = new byte[0];
+    }
+
     // a growing byte array; unlike ByteArrayOutputStream not synchronized, the version 1 writer writes byte by byte
     private static class Bytes extends OutputStream {
 
-        private byte[] bytes;
+        private byte[] bytes = new byte[0];
         private int size;
 
-        Bytes(int capacity) {
-            this.bytes = new byte[capacity];
+        void reset(int capacity) {
+            if (bytes.length < capacity) bytes = new byte[capacity];
+            size = 0;
         }
 
         @Override
