@@ -194,17 +194,13 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
     }
 
     @Override
-    public void doWork() throws InterruptedException {
-        if (cancelled) return;
+    public void doWork() {
+        if (cancelled || completed) return;
 
         int tileX, tileZ;
 
         synchronized (this) {
-            if (cancelled) return;
-            if (completed) {
-                if (atWork > 0) wait(100); // the last tiles are still rendering, see hasMoreWork()
-                return;
-            }
+            if (cancelled || completed) return;
 
             tileX = nextTileX;
             tileZ = nextTileZ;
@@ -226,16 +222,13 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
             this.atWork++;
         }
 
-        try {
-            processTile(tileX, tileZ);
-        } finally { // also on an Error, or hasMoreWork() would stay true forever
-            synchronized (this) {
-                this.atWork--;
+        processTile(tileX, tileZ);
 
-                if (atWork <= 0 && completed && !cancelled) {
-                    complete();
-                }
-                notifyAll();
+        synchronized (this) {
+            this.atWork--;
+
+            if (atWork <= 0 && completed && !cancelled) {
+                complete();
             }
         }
     }
@@ -328,9 +321,7 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
     @Override
     @DebugDump
     public synchronized boolean hasMoreWork() {
-        // stays true until the last tile is done and complete() stored the chunk-state, so the next region-update
-        // (which may share border tiles and chunks) can not start before that
-        return (!completed || atWork > 0) && !cancelled;
+        return !completed && !cancelled;
     }
 
     @Override
