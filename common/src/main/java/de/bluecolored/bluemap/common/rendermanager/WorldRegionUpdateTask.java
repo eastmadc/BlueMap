@@ -60,6 +60,7 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
     private Vector2i tileMin, tileMax, tileSize;
 
     private int[] chunkHashes, contentHashes;
+    private int listedAt;
     private ActionAndNextState[] tileActions;
 
     private volatile int nextTileX, nextTileZ;
@@ -105,6 +106,7 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
 
         // load chunk-hash array
         int chunkMaxCount = chunksSize.getX() * chunksSize.getY();
+        listedAt = (int) (System.currentTimeMillis() / 1000);
         try {
             chunkHashes = new int[chunkMaxCount];
             map.getWorld().getRegion(regionPos.getX(), regionPos.getY())
@@ -288,11 +290,12 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
         // save chunk-hashes
         if (chunkHashes != null) {
             // a chunk saved again during this task may have been rendered from that newer save: forget its content-hash
+            // (timestamps are in seconds, so a save in the second the region was listed counts as saved again)
             try {
                 map.getWorld().getRegion(regionPos.getX(), regionPos.getY())
                         .iterateAllChunks( (ChunkConsumer.ListOnly<Chunk>) (x, z, timestamp) -> {
                             int i = chunkIndex(x - chunkMin.getX(), z - chunkMin.getY());
-                            if (timestamp != chunkHashes[i]) contentHashes[i] = 0;
+                            if (timestamp != chunkHashes[i] || timestamp >= listedAt) contentHashes[i] = 0;
                         });
             } catch (IOException ex) {
                 Arrays.fill(contentHashes, 0);
