@@ -120,12 +120,14 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
         } catch (IOException ex) {
             Logger.global.logError("Failed to load chunks for region " + regionPos, ex);
             cancel();
+            return;
         }
 
         // a re-saved chunk only counts as changed if its content-hash changed too
         // (min-inhabited-time-radius reads chunks around the tile and rendered entities are not part of the hash, so
-        // then only timestamps count)
-        boolean useContentHash = map.getMapSettings().getMinInhabitedTimeRadius() <= 0 &&
+        // then only timestamps count; a forced update renders all tiles anyway)
+        boolean useContentHash = !force.test(TileState.RENDERED) &&
+                map.getMapSettings().getMinInhabitedTimeRadius() <= 0 &&
                 map.getResourcePack().getEntityStates().keySet().stream()
                         .allMatch(key -> key.getNamespace().equals(Key.BLUEMAP_NAMESPACE));
         long minInhabitedTime = map.getMapSettings().getMinInhabitedTime();
