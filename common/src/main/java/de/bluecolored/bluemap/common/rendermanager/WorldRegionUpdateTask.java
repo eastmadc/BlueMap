@@ -121,10 +121,12 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
         }
 
         // a re-saved chunk only counts as changed if its content-hash changed too
-        // (inhabited-time and rendered entities are not part of the hash, so then only timestamps count)
-        boolean useContentHash = map.getMapSettings().getMinInhabitedTime() <= 0 &&
+        // (min-inhabited-time-radius reads chunks around the tile and rendered entities are not part of the hash, so
+        // then only timestamps count)
+        boolean useContentHash = map.getMapSettings().getMinInhabitedTimeRadius() <= 0 &&
                 map.getResourcePack().getEntityStates().keySet().stream()
                         .allMatch(key -> key.getNamespace().equals(Key.BLUEMAP_NAMESPACE));
+        long minInhabitedTime = map.getMapSettings().getMinInhabitedTime();
         contentHashes = new int[chunkMaxCount];
         for (int x = 0; x < chunksSize.getX(); x++) {
             for (int z = 0; z < chunksSize.getY(); z++) {
@@ -134,7 +136,7 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
                     contentHashes[i] = map.getMapChunkState().getContentHash(chunkX, chunkZ);
                 else if (useContentHash && chunkHashes[i] != 0 && lastHash != 0) {
                     try {
-                        contentHashes[i] = map.getWorld().getChunk(chunkX, chunkZ).getContentHash();
+                        contentHashes[i] = contentHash(map.getWorld().getChunk(chunkX, chunkZ), minInhabitedTime);
                     } catch (RuntimeException ex) { // stays 0 (unknown), so the timestamp decides
                         Logger.global.logDebug("Failed to hash chunk %d, %d: %s".formatted(chunkX, chunkZ, ex));
                     }
@@ -402,6 +404,16 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
         }
 
         return false;
+    }
+
+    /**
+     * The chunk's content-hash, including whether the chunk passes min-inhabited-time, because that decides if a tile
+     * renders at all. (Not part of {@link Chunk#getContentHash()}, which is cached and shared by all maps of the world.)
+     */
+    static int contentHash(Chunk chunk, long minInhabitedTime) {
+        int hash = chunk.getContentHash();
+        if (hash != 0 && chunk.getInhabitedTime() >= minInhabitedTime) hash = ~hash; // ~(-1) == 0 just means unknown
+        return hash;
     }
 
     private BoundsSituation checkTileBounds(Vector2i tile) {
