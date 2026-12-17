@@ -19,6 +19,26 @@ function rejects(action) {
     try { action(); return false; } catch { return true; }
 }
 try {
+    const receiptKey = "settings-section-reset-result";
+    const receipt = JSON.parse(sessionStorage.getItem(receiptKey) || "null");
+    if (receipt) {
+        sessionStorage.removeItem(receiptKey);
+        checks.push(...receipt.checks);
+        const own = localStorage.getItem("settings-section-test-owned");
+        const unrelated = localStorage.getItem("settings-section-test-unrelated");
+        const nativeFlag = localStorage.getItem("bluemap-resetSettings");
+        for (const [key, value] of Object.entries(receipt.previous)) {
+            if (value === null) localStorage.removeItem(key);
+            else localStorage.setItem(key, value);
+        }
+        check("native reload occurred", performance.getEntriesByType("navigation")[0].type === "reload");
+        check("only current reset callbacks ran", JSON.stringify(receipt.events) === JSON.stringify(["current", "mutator", "throwing", "after-error"]));
+        check("addon-owned preference cleared", own === null);
+        check("unrelated preference preserved", unrelated === "keep");
+        check("core reset flag saved", nativeFlag === "true");
+        check("callbacks ran before core reset flag", receipt.nativeFlagDuring === null);
+        window.settingsSectionTestResult = {passed: true, checks, resetEvents: receipt.events};
+    } else {
     i18n.languages = [];
     const bluemap = new BlueMapApp(document.getElementById("map"));
     bluemap.settings = {};
@@ -83,11 +103,42 @@ try {
     check("last cleanup removes section", !section("test:other") && bluemap.settingsSections.size === 0);
     app.unmount();
     check("menu unmount is clean", !document.getElementById("menu").firstChild);
-    window.settingsSectionTestResult = {passed: true, checks};
+    check("non-function reset rejected", rejects(() => bluemap.registerSettingsSection("bad:reset", {title: "bad", element: document.createElement("div"), reset: true})));
+    const previous = Object.fromEntries(["bluemap-resetSettings", "settings-section-test-owned", "settings-section-test-unrelated"].map(key => [key, localStorage.getItem(key)]));
+    localStorage.removeItem("bluemap-resetSettings");
+    localStorage.setItem("settings-section-test-owned", "custom");
+    localStorage.setItem("settings-section-test-unrelated", "keep");
+    sessionStorage.setItem(receiptKey, JSON.stringify({checks, previous, events: []}));
+    const record = name => {
+        const receipt = JSON.parse(sessionStorage.getItem(receiptKey));
+        receipt.events.push(name);
+        receipt.nativeFlagDuring = localStorage.getItem("bluemap-resetSettings");
+        sessionStorage.setItem(receiptKey, JSON.stringify(receipt));
+    };
+    const register = (id, reset) => bluemap.registerSettingsSection(id, {title: id, element: document.createElement("div"), reset});
+    const removed = register("test:removed", () => record("removed"));
+    removed();
+    register("test:replaced", () => record("replaced-old"));
+    register("test:replaced", () => { record("current"); localStorage.removeItem("settings-section-test-owned"); });
+    let removeDuring;
+    register("test:mutator", () => {
+        record("mutator");
+        removeDuring();
+        register("test:late", () => record("late"));
+        register("test:replace-during", () => record("replacement-added-during"));
+    });
+    removeDuring = register("test:remove-during", () => record("removed-during"));
+    register("test:replace-during", () => record("replaced-during-old"));
+    register("test:no-callback");
+    register("test:throws", () => { record("throwing"); throw new Error("Expected reset regression exception"); });
+    register("test:after-error", () => record("after-error"));
+    window.settingsSectionTestResult = {passed: null, checks, awaitingNativeReload: true};
+    bluemap.resetSettings();
+    }
 } catch (error) {
     window.settingsSectionTestResult = {passed: false, checks, error: String(error), stack: error.stack};
 }
 document.getElementById("result").textContent = JSON.stringify(window.settingsSectionTestResult, null, 2);
-document.title = window.settingsSectionTestResult.passed ? "PASS settings sections" : "FAIL settings sections";
+document.title = window.settingsSectionTestResult.awaitingNativeReload ? "Reloading reset check" : window.settingsSectionTestResult.passed ? "PASS settings sections" : "FAIL settings sections";
 </script>
 </html>
