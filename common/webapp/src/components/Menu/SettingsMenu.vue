@@ -60,6 +60,10 @@
 
     <SwitchButton :on="appState.debug" @action="switchDebug(); $bluemap.saveUserSettings();">{{ $t("debug.button") }}</SwitchButton>
 
+    <Group v-for="[id, section] of $bluemap.settingsSections" :key="id" :title="section.title" :data-settings-section="id">
+      <div :ref="host => mountSettingsSection(host, section.element)" />
+    </Group>
+
     <SimpleButton @action="$bluemap.resetSettings()">{{ $t("resetAllSettings.button") }}</SimpleButton>
   </div>
 </template>
@@ -113,6 +117,9 @@ name: "SettingsMenu",
     }
   },
   methods: {
+    mountSettingsSection(host, element) {
+      if (host && host.firstChild !== element) host.replaceChildren(element);
+    },
     switchChunkBorders() {
       this.$bluemap.setChunkBorders(!this.mapViewer.uniforms.chunkBorders.value);
     },

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Settings section regression</title>
+<style>#map { width: 32px; height: 32px; } #menu { max-width: 320px; } pre { white-space: pre-wrap; }</style>
+<div id="map"></div><div id="menu"></div><pre id="result">Running...</pre>
+<script type="module">
+import {createApp, h, nextTick, ref} from "vue";
+import {BlueMapApp} from "/src/js/BlueMapApp.js";
+import SettingsMenu from "/src/components/Menu/SettingsMenu.vue";
+import {i18n, i18nModule} from "/src/i18n.js";
+
+const checks = [];
+function check(name, condition) {
+    checks.push({name, passed: !!condition});
+    if (!condition) throw new Error(name);
+}
+function rejects(action) {
+    try { action(); return false; } catch { return true; }
+}
+try {
+    i18n.languages = [];
+    const bluemap = new BlueMapApp(document.getElementById("map"));
+    bluemap.settings = {};
+    if (new URL(location.href).searchParams.has("without-api")) bluemap.registerSettingsSection = undefined;
+    window.testBlueMap = bluemap;
+    check("public API exists", typeof bluemap.registerSettingsSection === "function");
+    check("empty id rejected", rejects(() => bluemap.registerSettingsSection(" ", {title: "x", element: document.createElement("div")})));
+    check("non-string title rejected", rejects(() => bluemap.registerSettingsSection("x", {title: {}, element: document.createElement("div")})));
+    check("HTML string rejected", rejects(() => bluemap.registerSettingsSection("x", {title: "x", element: "<div>"})));
+
+    let clicks = 0;
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.setAttribute("aria-label", "Test addon display");
+    input.addEventListener("click", () => clicks++);
+    const removeFirst = bluemap.registerSettingsSection("test:one", {title: "Test addon", element: input});
+    check("duplicate element rejected", rejects(() => bluemap.registerSettingsSection("test:two", {title: "Duplicate", element: input})));
+
+    const visible = ref(true);
+    const app = createApp({render: () => visible.value ? h(SettingsMenu) : null});
+    app.config.globalProperties.$bluemap = bluemap;
+    app.use(i18nModule);
+    app.mount("#menu");
+    await nextTick();
+    const section = id => document.querySelector(`[data-settings-section="${id}"]`);
+    check("registered before mount appears", section("test:one")?.contains(input));
+    input.click();
+    check("native click listener works", clicks === 1 && input.checked);
+
+    input.focus();
+    const other = document.createElement("button");
+    other.textContent = "Other";
+    const removeOther = bluemap.registerSettingsSection("test:other", {title: "<img src=x>", element: other});
+    await nextTick();
+    check("late registration appears", section("test:other")?.contains(other));
+    check("title is text, not markup", section("test:other").textContent.includes("<img src=x>") && !section("test:other").querySelector("img"));
+    check("unrelated registration keeps focus", document.activeElement === input);
+
+    visible.value = false;
+    await nextTick();
+    check("closing detaches content", !input.isConnected);
+    visible.value = true;
+    await nextTick();
+    check("reopening restores same element", section("test:one")?.contains(input));
+    input.click();
+    check("reopening preserves state and single listener", clicks === 2 && !input.checked);
+
+    const replacement = document.createElement("input");
+    replacement.setAttribute("aria-label", "Replacement addon setting");
+    const removeReplacement = bluemap.registerSettingsSection("test:one", {title: "Replacement", element: replacement});
+    await nextTick();
+    check("same id replaces content", section("test:one")?.contains(replacement) && !input.isConnected);
+    removeFirst();
+    await nextTick();
+    check("old cleanup preserves replacement", section("test:one")?.contains(replacement));
+    removeReplacement();
+    removeReplacement();
+    await nextTick();
+    check("cleanup is idempotent", !section("test:one") && !replacement.isConnected);
+    removeOther();
+    await nextTick();
+    check("last cleanup removes section", !section("test:other") && bluemap.settingsSections.size === 0);
+    app.unmount();
+    check("menu unmount is clean", !document.getElementById("menu").firstChild);
+    window.settingsSectionTestResult = {passed: true, checks};
+} catch (error) {
+    window.settingsSectionTestResult = {passed: false, checks, error: String(error), stack: error.stack};
+}
+document.getElementById("result").textContent = JSON.stringify(window.settingsSectionTestResult, null, 2);
+document.title = window.settingsSectionTestResult.passed ? "PASS settings sections" : "FAIL settings sections";
+</script>
+</html>
