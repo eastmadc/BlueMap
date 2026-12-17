@@ -136,7 +136,7 @@ public class PRBMWriter implements Closeable {
      * Two neighbouring triangles (a,b,c),(a,c,d) become the 4 vertices a,b,c,d if they have the same material
      * and their shared corners a and c are byte-identical in every attribute (the normal included).
      * Every other triangle becomes a,b,c,c. The webapp draws the vertices 4q to 4q+3 as the triangles 0,1,2 and
-     * 0,2,3, so the geometry stays exactly the same (padding adds a zero-area triangle).
+     * 0,2,3, preserving the triangles before the position rounding below (padding adds a zero-area triangle).
      * Each attribute is then stored byte lane by byte lane (all first bytes, then all second bytes, ...),
      * each byte as the difference to the same byte of the previous vertex, which gzip compresses much better.
      * Positions are rounded to {@link #POSITION_GRID} first. If the tile fits (64 blocks wide, 128 high), they are
