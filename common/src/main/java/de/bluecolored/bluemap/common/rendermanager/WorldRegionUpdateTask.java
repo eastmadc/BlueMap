@@ -183,7 +183,11 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
                         map.getMapChunkState().clearContentHash(chunkX, chunkZ);
             }
         }
-        if (tileRenderCount > 0) map.getMapChunkState().save(); // before any tile is written, in case of a crash
+        // Do not write tiles while a failed invalidation could leave reusable hashes on disk after a crash.
+        if (tileRenderCount > 0 && !map.getMapChunkState().trySave()) {
+            cancel();
+            return;
+        }
 
         if (tileRenderCount >= tileMaxCount * 0.75)
             map.getWorld().preloadRegionChunks(regionPos.getX(), regionPos.getY());
@@ -286,20 +290,28 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
         if (chunkHashes != null) {
             // a chunk saved again during this task may have been rendered from that newer save: forget its content-hash
             // (timestamps are in seconds, so a save in the second the region was listed counts as saved again)
+            // Missing chunks stay unknown: tiles may have rendered while those chunks were absent.
+            int[] retainedHashes = new int[contentHashes.length];
+            boolean[] stillPresent = new boolean[contentHashes.length];
             try {
                 map.getWorld().getRegion(regionPos.getX(), regionPos.getY())
                         .iterateAllChunks( (ChunkConsumer.ListOnly<Chunk>) (x, z, timestamp) -> {
                             int i = chunkIndex(x - chunkMin.getX(), z - chunkMin.getY());
-                            if (timestamp != chunkHashes[i] || timestamp >= listedAt) contentHashes[i] = 0;
+                            stillPresent[i] = true;
+                            if (timestamp == chunkHashes[i] && timestamp < listedAt) retainedHashes[i] = contentHashes[i];
                         });
             } catch (IOException ex) {
-                Arrays.fill(contentHashes, 0);
+                Arrays.fill(retainedHashes, 0);
+                Arrays.fill(stillPresent, false);
             }
+            contentHashes = retainedHashes;
 
             for (int x = 0; x < chunksSize.getX(); x++) {
                 for (int z = 0; z < chunksSize.getY(); z++) {
                     int i = chunkIndex(x, z);
-                    map.getMapChunkState().set(chunkMin.getX() + x, chunkMin.getY() + z, chunkHashes[i], contentHashes[i]);
+                    // Clear the timestamp too: an identical backup may restore the original timestamp.
+                    int timestamp = stillPresent[i] ? chunkHashes[i] : 0;
+                    map.getMapChunkState().set(chunkMin.getX() + x, chunkMin.getY() + z, timestamp, contentHashes[i]);
                 }
             }
             chunkHashes = null;

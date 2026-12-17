@@ -10,7 +10,14 @@ render-relevant content hashes before scheduling interior tiles again. Border
 tiles, unknown hashes, forced updates, inhabited-time radius checks, and maps with
 custom rendered entities retain the timestamp-based path. The map-specific
 inhabited-time threshold is included in the decision. Cancellation and saves
-during rendering invalidate the affected cached hashes.
+during rendering invalidate the affected cached hashes. Recovery guards added after
+review also discard hashes for chunks deleted during rendering and stop a task
+before tile writes if cache invalidation cannot be saved. Failed saves remain
+retryable and are retained across cache eviction; clean excess cache entries are
+released after a save attempt. Deleted chunks also lose their cached timestamps
+so restoring an identical backup is detected. After repairing a storage failure,
+run `bluemap update <map>` again; the cancelled task is not guaranteed to retry
+automatically.
 
 The implementation uses a 32-bit hash: collisions can skip a required update.
 Run `bluemap force-update <map>` after changing resource packs, render settings,
@@ -30,8 +37,9 @@ git submodule update --init --recursive
 
 `Chunk_26_4Test` covers parsed chunk inputs; `WorldRegionUpdateTaskTest` covers
 render decisions, borders, inhabited-time transitions, cancellation, saves during
-updates, and forced updates. The latter uses a fake world and skips geometry
-rendering; it is not a full render acceptance test.
+updates, deleted/restored chunks, invalidation-write failures, and forced updates. The latter uses a fake world and skips geometry
+rendering; it is not a full render acceptance test. `MapChunkStateTest` injects a
+storage failure and checks that later cells still save and the failed cell retries.
 
 Earlier isolated saved-world tests of the prototype at `33a4d722` compared four
 maps across nine update/restart steps with forced-render truth. They measured

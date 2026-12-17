@@ -31,19 +31,24 @@ import de.bluecolored.bluemap.core.map.renderstate.TileState;
 import de.bluecolored.bluemap.core.resources.pack.PackVersion;
 import de.bluecolored.bluemap.core.resources.pack.resourcepack.ResourcePack;
 import de.bluecolored.bluemap.core.storage.compression.Compression;
-import de.bluecolored.bluemap.core.storage.file.FileStorage;
+import de.bluecolored.bluemap.core.storage.GridStorage;
+import de.bluecolored.bluemap.core.storage.OutputStreamAction;
+import de.bluecolored.bluemap.core.storage.file.FileGridStorage;
+import de.bluecolored.bluemap.core.storage.file.FileMapStorage;
 import de.bluecolored.bluemap.core.util.Grid;
 import de.bluecolored.bluemap.core.world.*;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests which tiles a region-update renders when chunks are re-saved, with and without a change of their content-hash.
@@ -62,6 +67,8 @@ public class WorldRegionUpdateTaskTest {
     private long minInhabitedTime = 0;
     private int minInhabitedTimeRadius = 0;
     private BmMap map;
+    private boolean failChunkStateWrites;
+    private int failedChunkStateWrites;
 
     @Test
     public void testReSavedChunks() throws Exception {
@@ -173,6 +180,52 @@ public class WorldRegionUpdateTaskTest {
     }
 
     @Test
+    public void testChunkDeletedDuringTheUpdate() throws Exception {
+        checkDeletedChunkRestoration(true);
+    }
+
+    @Test
+    public void testChunkRestoredWithOriginalTimestamp() throws Exception {
+        checkDeletedChunkRestoration(false);
+    }
+
+    private void checkDeletedChunkRestoration(boolean changeTimestamp) throws Exception {
+        createMap();
+        warmUp();
+        Vector2i target = new Vector2i(10, 10);
+        TestChunk chunk = chunks.get(target);
+        chunk.timestamp++;
+        // An unrelated change makes the tile render after the target's hash was read.
+        chunks((x, z) -> x == 11 && z == 10, c -> { c.timestamp++; c.contentHash = 2; });
+        onRender = tile -> chunks.remove(target);
+        update();
+        onRender = tile -> {};
+        assertEquals(0, map.getMapChunkState().getContentHash(10, 10), "unlisted chunks cannot retain a content-hash");
+
+        chunks.put(target, chunk);
+        if (changeTimestamp) chunk.timestamp++;
+        assertEquals(tiles(target::equals), update(), "an identical restored chunk must redraw tiles rendered without it");
+    }
+
+    @Test
+    public void testInvalidationWriteFailureStopsBeforeTiles() throws Exception {
+        createMap();
+        warmUp();
+        map.save();
+        int previousHash = map.getMapChunkState().getContentHash(10, 10);
+        chunks((x, z) -> x == 10 && z == 10, c -> { c.timestamp++; c.contentHash = 2; });
+
+        failChunkStateWrites = true;
+        assertEquals(Set.of(), update(), "no tiles may change if the old disk hashes could not be invalidated");
+        assertTrue(failedChunkStateWrites > 0, "the injected chunk-state write failure must be reached");
+        map.getMapChunkState().reset(); // reopen the unchanged persisted state, as after a crash
+        assertEquals(previousHash, map.getMapChunkState().getContentHash(10, 10));
+
+        failChunkStateWrites = false;
+        assertEquals(tiles(chunk -> chunk.equals(new Vector2i(10, 10))), update(), "explicit update after storage recovers");
+    }
+
+    @Test
     public void testContentHash() {
         TestChunk chunk = new TestChunk();
         chunk.contentHash = 5;
@@ -193,7 +246,20 @@ public class WorldRegionUpdateTaskTest {
             @Override public long getMinInhabitedTime() { return minInhabitedTime; }
             @Override public int getMinInhabitedTimeRadius() { return minInhabitedTimeRadius; }
         };
-        map = new BmMap("test", "test", new TestWorld(), new FileStorage(dir, Compression.NONE, false).map("test"),
+        FileMapStorage storage = new FileMapStorage(dir.resolve("test"), Compression.NONE, false) {
+            private final GridStorage chunkState = new FileGridStorage(dir.resolve("test/rstate"), ".chunks.dat", Compression.GZIP, false) {
+                @Override
+                public <T extends Throwable> void write(int x, int z, OutputStreamAction<T> action) throws T, IOException {
+                    if (failChunkStateWrites) {
+                        failedChunkStateWrites++;
+                        throw new IOException("Injected chunk-state write failure");
+                    }
+                    super.write(x, z, action);
+                }
+            };
+            @Override public GridStorage chunkState() { return chunkState; }
+        };
+        map = new BmMap("test", "test", new TestWorld(), storage,
                 new ResourcePack(new PackVersion(0, 0)), settings);
         map.setTileFilter(tile -> {
             rendered.add(tile);
