@@ -1,5 +1,7 @@
 # Experimental quad and packed hires tiles
 
+Integration note: this branch forward-ports the reviewed prototype onto upstream `9ce8b3cee84662d8443629a150375189463b7ee1`, retaining API `96db23b51e5ab670ab04e269ee3d8a0f797639c0`, and includes the settings-section/reset fork. It targets the existing webapp; Atlas remains outside this compatibility scope. The provenance and historical measurements below still refer to the original prototype.
+
 This branch preserves the BlueMap 5.31 prototype ending at `1f4f2cad2ae70b9a81a64cf7d07fa004993a7276`, based on upstream `c648a8c2de4ba865c7338121946f66f22489d51c`. It is a reference implementation of quad storage, byte-lane delta encoding, quantized positions/UVs, packed light and worker decoding. It is not a port to the new webapp or an upstream-ready PR.
 
 Start with `PRBMWriter.writeVersion2`, `PRBMLoader.decodePrwm`, `TileLoader.decodeTile` and `HiresVertexShader`. The fourteen implementation commits preserve the individual changes and their reasons. `hires-format-v2` is opt-in and defaults to false. Version 1 remains readable.
