@@ -40,6 +40,7 @@ import lombok.Getter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -65,8 +66,7 @@ abstract class CellStorage<T extends CellStorage.Cell> {
         @Override
         protected boolean removeEldestEntry(Map.Entry<Vector2i, T> eldest) {
             if (this.size() <= CACHE_SIZE) return false;
-            saveCell(eldest.getKey(), eldest.getValue());
-            return true;
+            return saveCell(eldest.getKey(), eldest.getValue());
         }
     };
 
@@ -83,7 +83,19 @@ abstract class CellStorage<T extends CellStorage.Cell> {
     }
 
     public synchronized void save() {
-        cells.forEach(this::saveCell);
+        trySave();
+    }
+
+    /** Returns whether every modified cell was saved; failed cells remain modified for retry. */
+    public synchronized boolean trySave() {
+        boolean saved = true;
+        for (Map.Entry<Vector2i, T> entry : cells.entrySet())
+            saved &= saveCell(entry.getKey(), entry.getValue());
+        // Failed evictions retain dirty cells. Release clean excess entries, including after recovery.
+        Iterator<T> iterator = cells.values().iterator();
+        while (cells.size() > CACHE_SIZE && iterator.hasNext())
+            if (!iterator.next().isModified()) iterator.remove();
+        return saved;
     }
 
     public synchronized void reset() {
@@ -133,14 +145,16 @@ abstract class CellStorage<T extends CellStorage.Cell> {
 
     protected abstract T createNewCell();
 
-    private synchronized void saveCell(Vector2i pos, T cell) {
-        if (!cell.isModified()) return;
+    private synchronized boolean saveCell(Vector2i pos, T cell) {
+        if (!cell.isModified()) return true;
         cell.setModified(false);
         try {
             storage.write(pos.getX(), pos.getY(), (OutputStream out) -> BLUE_NBT.write(cell, out, type));
+            return true;
         } catch (IOException ex) {
             cell.setModified(true);
             Logger.global.logError("Failed to save render-state cell " + pos, ex);
+            return false;
         }
     }
 
