@@ -35,6 +35,7 @@ import de.bluecolored.bluemap.core.map.renderstate.TileActionResolver.BoundsSitu
 import de.bluecolored.bluemap.core.map.renderstate.TileInfoRegion;
 import de.bluecolored.bluemap.core.map.renderstate.TileState;
 import de.bluecolored.bluemap.core.util.Grid;
+import de.bluecolored.bluemap.core.util.Key;
 import de.bluecolored.bluemap.core.world.Chunk;
 import de.bluecolored.bluemap.core.world.ChunkConsumer;
 import lombok.AllArgsConstructor;
@@ -42,6 +43,7 @@ import lombok.Getter;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Comparator;
 
 import static de.bluecolored.bluemap.core.map.renderstate.TileActionResolver.Action.DELETE;
@@ -57,7 +59,8 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
     private Vector2i chunkMin, chunkMax, chunksSize;
     private Vector2i tileMin, tileMax, tileSize;
 
-    private int[] chunkHashes;
+    private int[] chunkHashes, contentHashes;
+    private int listedAt;
     private ActionAndNextState[] tileActions;
 
     private volatile int nextTileX, nextTileZ;
@@ -103,6 +106,7 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
 
         // load chunk-hash array
         int chunkMaxCount = chunksSize.getX() * chunksSize.getY();
+        listedAt = (int) (System.currentTimeMillis() / 1000);
         try {
             chunkHashes = new int[chunkMaxCount];
             map.getWorld().getRegion(regionPos.getX(), regionPos.getY())
@@ -116,6 +120,32 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
         } catch (IOException ex) {
             Logger.global.logError("Failed to load chunks for region " + regionPos, ex);
             cancel();
+            return;
+        }
+
+        // a re-saved chunk only counts as changed if its content-hash changed too
+        // (min-inhabited-time-radius reads chunks around the tile and rendered entities are not part of the hash, so
+        // then only timestamps count; a forced update renders all tiles anyway)
+        boolean useContentHash = !force.test(TileState.RENDERED) &&
+                map.getMapSettings().getMinInhabitedTimeRadius() <= 0 &&
+                map.getResourcePack().getEntityStates().keySet().stream()
+                        .allMatch(key -> key.getNamespace().equals(Key.BLUEMAP_NAMESPACE));
+        long minInhabitedTime = map.getMapSettings().getMinInhabitedTime();
+        contentHashes = new int[chunkMaxCount];
+        for (int x = 0; x < chunksSize.getX(); x++) {
+            for (int z = 0; z < chunksSize.getY(); z++) {
+                int chunkX = chunkMin.getX() + x, chunkZ = chunkMin.getY() + z, i = chunkIndex(x, z);
+                int lastHash = map.getMapChunkState().get(chunkX, chunkZ);
+                if (chunkHashes[i] == lastHash)
+                    contentHashes[i] = map.getMapChunkState().getContentHash(chunkX, chunkZ);
+                else if (useContentHash && chunkHashes[i] != 0 && lastHash != 0) {
+                    try {
+                        contentHashes[i] = contentHash(map.getWorld().getChunk(chunkX, chunkZ), minInhabitedTime);
+                    } catch (RuntimeException ex) { // stays 0 (unknown), so the timestamp decides
+                        Logger.global.logDebug("Failed to hash chunk %d, %d: %s".formatted(chunkX, chunkZ, ex));
+                    }
+                }
+            }
         }
 
         // check tile actions
@@ -130,7 +160,8 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
 
                 int tileIndex = tileIndex(x, z);
                 tileActions[tileIndex] = tileState.findActionAndNextState(
-                        force.test(tileState) || checkChunksHaveChanges(tile),
+                        force.test(tileState) || checkChunksHaveChanges(tile,
+                                tileState == TileState.RENDERED || tileState == TileState.RENDERED_EDGE),
                         checkTileBounds(tile)
                 );
 
@@ -139,6 +170,23 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
                 if (tileActions[tileIndex].action() == DELETE)
                     tileDeleteCount++;
             }
+        }
+
+        // until complete() stores what these tiles get rendered from, no later task (after a cancel or crash) may skip
+        // a tile that reads the same chunks
+        for (int x = 0; x < tileSize.getX(); x++) {
+            for (int z = 0; z < tileSize.getY(); z++) {
+                if (tileActions[tileIndex(x, z)].action() != RENDER) continue;
+                int tileX = tileMin.getX() + x, tileZ = tileMin.getY() + z;
+                for (int chunkX = Math.max(tileGrid.getCellMinX(tileX, chunkGrid), chunkMin.getX()); chunkX <= Math.min(tileGrid.getCellMaxX(tileX, chunkGrid), chunkMax.getX()); chunkX++)
+                    for (int chunkZ = Math.max(tileGrid.getCellMinY(tileZ, chunkGrid), chunkMin.getY()); chunkZ <= Math.min(tileGrid.getCellMaxY(tileZ, chunkGrid), chunkMax.getY()); chunkZ++)
+                        map.getMapChunkState().clearContentHash(chunkX, chunkZ);
+            }
+        }
+        // Do not write tiles while a failed invalidation could leave reusable hashes on disk after a crash.
+        if (tileRenderCount > 0 && !map.getMapChunkState().trySave()) {
+            cancel();
+            return;
         }
 
         if (tileRenderCount >= tileMaxCount * 0.75)
@@ -240,13 +288,34 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
 
         // save chunk-hashes
         if (chunkHashes != null) {
+            // a chunk saved again during this task may have been rendered from that newer save: forget its content-hash
+            // (timestamps are in seconds, so a save in the second the region was listed counts as saved again)
+            // Missing chunks stay unknown: tiles may have rendered while those chunks were absent.
+            int[] retainedHashes = new int[contentHashes.length];
+            boolean[] stillPresent = new boolean[contentHashes.length];
+            try {
+                map.getWorld().getRegion(regionPos.getX(), regionPos.getY())
+                        .iterateAllChunks( (ChunkConsumer.ListOnly<Chunk>) (x, z, timestamp) -> {
+                            int i = chunkIndex(x - chunkMin.getX(), z - chunkMin.getY());
+                            stillPresent[i] = true;
+                            if (timestamp == chunkHashes[i] && timestamp < listedAt) retainedHashes[i] = contentHashes[i];
+                        });
+            } catch (IOException ex) {
+                Arrays.fill(retainedHashes, 0);
+                Arrays.fill(stillPresent, false);
+            }
+            contentHashes = retainedHashes;
+
             for (int x = 0; x < chunksSize.getX(); x++) {
                 for (int z = 0; z < chunksSize.getY(); z++) {
-                    int hash = chunkHashes[chunkIndex(x, z)];
-                    map.getMapChunkState().set(chunkMin.getX() + x, chunkMin.getY() + z, hash);
+                    int i = chunkIndex(x, z);
+                    // Clear the timestamp too: an identical backup may restore the original timestamp.
+                    int timestamp = stillPresent[i] ? chunkHashes[i] : 0;
+                    map.getMapChunkState().set(chunkMin.getX() + x, chunkMin.getY() + z, timestamp, contentHashes[i]);
                 }
             }
             chunkHashes = null;
+            contentHashes = null;
         }
 
         // update region last updated time
@@ -307,11 +376,19 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
         return z * tileSize.getX() + x;
     }
 
-    private boolean checkChunksHaveChanges(Vector2i tile) {
+    /**
+     * @param useContentHashes whether a re-saved chunk with an unchanged content-hash counts as unchanged; only safe for
+     *                         a tile that is currently rendered from the stored chunk-state
+     */
+    private boolean checkChunksHaveChanges(Vector2i tile, boolean useContentHashes) {
         int     minX = tileGrid.getCellMinX(tile.getX(), chunkGrid),
                 maxX = tileGrid.getCellMaxX(tile.getX(), chunkGrid),
                 minZ = tileGrid.getCellMinY(tile.getY(), chunkGrid),
                 maxZ = tileGrid.getCellMaxY(tile.getY(), chunkGrid);
+
+        // a tile on the region border also reads chunks of the neighbouring region, which can render it from data
+        // newer than this region's chunk-state, so border tiles only go by timestamps
+        useContentHashes &= minX >= chunkMin.getX() && maxX <= chunkMax.getX() && minZ >= chunkMin.getY() && maxZ <= chunkMax.getY();
 
         for (int chunkX = minX; chunkX <= maxX; chunkX++) {
             for (int chunkZ = minZ; chunkZ <= maxZ; chunkZ++) {
@@ -323,15 +400,28 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
                         chunkX >= chunkMin.getX() && chunkX <= chunkMax.getX() &&
                         chunkZ >= chunkMin.getY() && chunkZ <= chunkMax.getY()
                 ) {
-                    int hash = chunkHashes[chunkIndex(dx, dz)];
-                    int lastHash = map.getMapChunkState().get(chunkX, chunkZ);
-
-                    if (lastHash != hash) return true;
+                    int i = chunkIndex(dx, dz);
+                    if (
+                            chunkHashes[i] != map.getMapChunkState().get(chunkX, chunkZ) && (
+                                    !useContentHashes || contentHashes[i] == 0 ||
+                                    contentHashes[i] != map.getMapChunkState().getContentHash(chunkX, chunkZ)
+                            )
+                    ) return true;
                 }
             }
         }
 
         return false;
+    }
+
+    /**
+     * The chunk's content-hash, including whether the chunk passes min-inhabited-time, because that decides if a tile
+     * renders at all. (Not part of {@link Chunk#getContentHash()}, which is cached and shared by all maps of the world.)
+     */
+    static int contentHash(Chunk chunk, long minInhabitedTime) {
+        int hash = chunk.getContentHash();
+        if (hash != 0 && chunk.getInhabitedTime() >= minInhabitedTime) hash = ~hash; // ~(-1) == 0 just means unknown
+        return hash;
     }
 
     private BoundsSituation checkTileBounds(Vector2i tile) {
