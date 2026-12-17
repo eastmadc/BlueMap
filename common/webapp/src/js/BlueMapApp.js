@@ -37,7 +37,7 @@ import {RevalidatingFileLoader} from "./util/RevalidatingFileLoader";
 import {i18n, setLanguage} from "../i18n";
 import {PlayerMarkerManager} from "./markers/PlayerMarkerManager";
 import {NormalMarkerManager} from "./markers/NormalMarkerManager";
-import {reactive} from "vue";
+import {reactive, shallowReactive} from "vue";
 
 export class BlueMapApp {
 
@@ -93,6 +93,7 @@ export class BlueMapApp {
         this.lastCameraMove = 0;
 
         this.mainMenu = reactive(new MainMenu());
+        this.settingsSections = shallowReactive(new Map());
 
         this.appState = reactive({
             controls: {
@@ -133,6 +134,27 @@ export class BlueMapApp {
         this.viewAnimation = null;
     }
 
+
+    /**
+     * Adds addon-owned DOM to the Settings menu. Registering the same id replaces it.
+     * @param id {string} A unique, preferably namespaced addon id.
+     * @param section {{title: string, element: Element}}
+     * @returns {function(): void} Removes this registration, unless it has been replaced.
+     */
+    registerSettingsSection(id, {title, element}) {
+        if (typeof id !== "string" || !id.trim()) throw new TypeError("Settings section id must not be empty");
+        if (typeof title !== "string") throw new TypeError("Settings section title must be a string");
+        if (!(element instanceof Element)) throw new TypeError("Settings section content must be an Element");
+        for (const [otherId, section] of this.settingsSections) {
+            if (otherId !== id && section.element === element)
+                throw new Error("This element already belongs to another settings section");
+        }
+        const section = {title, element};
+        this.settingsSections.set(id, section);
+        return () => {
+            if (this.settingsSections.get(id) === section) this.settingsSections.delete(id);
+        };
+    }
 
     /**
      * @returns {Promise<void|never>}
