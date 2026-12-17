@@ -132,6 +132,8 @@ public class WebFilesManager {
 
         // extract zip to webroot
         Files.createDirectories(webRoot);
+        // A failed extraction must not make a replaced index.html look like an admin edit on retry.
+        Files.deleteIfExists(getWebappChecksumFile());
         FileHelper.extractZipFile(zippedWebapp, webRoot, StandardCopyOption.REPLACE_EXISTING);
         Files.writeString(getWebappChecksumFile(),
                 getBundledWebappChecksum() + " " + checksum(Files.readAllBytes(webRoot.resolve("index.html"))));

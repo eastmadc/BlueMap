@@ -23,7 +23,7 @@ node test/prbm-v2.mjs
 node test/prbm-v2.mjs --fallback
 ```
 
-The existing Java checks cover writer pairing, reused buffers, position/UV fallback, empty tiles and webapp checksums. The Node check feeds synthetic tiles through the real decoder, TileLoader and PRBMWorker (via worker_threads), covering byte lanes, the 65,536-vertex index boundary, transferred-buffer reuse, independent material groups and bounding spheres. It also forces worker-start failure to exercise the main-thread fallback. This is a source-level regression check, not a browser or GPU benchmark. Node's module-type warning and the intentional worker-start warning are expected.
+The existing Java checks cover writer pairing, reused buffers, position/UV fallback, empty tiles and webapp checksums, including retry after failed extraction. The Node check feeds synthetic tiles through the real decoder, TileLoader and PRBMWorker (via worker_threads), covering byte lanes, the 65,536-vertex index boundary, transferred-buffer reuse, independent material groups and bounding spheres. It also forces worker-start failure to exercise the main-thread fallback. This is a source-level regression check, not a browser or GPU benchmark. Node's module-type warning and the intentional worker-start warning are expected.
 
 ## Historical measurement
 
