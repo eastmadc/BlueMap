@@ -66,4 +66,31 @@ public class WebFilesManagerTest {
         assertFalse(webFilesManager.filesEdited());
     }
 
+    @Test
+    public void testFailedUpdateCanRetry(@TempDir Path webRoot) throws IOException {
+        WebFilesManager webFilesManager = new WebFilesManager(webRoot);
+        webFilesManager.updateFiles();
+        Path checksum = webRoot.resolve(".webapp-checksum");
+        String checksums = Files.readString(checksum);
+        Files.writeString(checksum, "0" + checksums.substring(checksums.indexOf(' ')));
+        assertTrue(webFilesManager.filesOutdated());
+        assertFalse(webFilesManager.filesEdited());
+
+        // A nonempty directory in place of a bundled file makes real extraction fail.
+        Path blocked = webRoot.resolve("sql.php");
+        Files.delete(blocked);
+        Files.createDirectory(blocked);
+        Path blocker = Files.createFile(blocked.resolve("blocker"));
+        assertThrows(IOException.class, webFilesManager::updateFiles);
+        assertFalse(Files.exists(checksum), "an incomplete update must not retain the old success marker");
+        assertTrue(webFilesManager.filesOutdated());
+        assertFalse(webFilesManager.filesEdited());
+
+        Files.delete(blocker);
+        Files.delete(blocked);
+        webFilesManager.updateFiles();
+        assertFalse(webFilesManager.filesOutdated());
+        assertFalse(webFilesManager.filesEdited());
+    }
+
 }
