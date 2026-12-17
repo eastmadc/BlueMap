@@ -1,9 +1,10 @@
 # Experimental chunk content hashing
 
-This branch preserves the Minecraft 26.4 prototype based on BlueMap 5.31-era
-upstream `ff6012a04514ee478a3855434f61e16ffa2dd6c8`. It is a reference implementation,
-not a current-master port or a production release. It does not include quad
-packing, snow culling, or Breadcrumbs changes.
+This branch ports the reviewed Minecraft 26.4 content-hash implementation at
+`451e7a96366d0e4c1fc9376b1a29ff81729e8ffe` onto upstream
+`9ce8b3cee84662d8443629a150375189463b7ee1`, preserving its current API and renderer
+changes. The changes here cover chunk hashing and recovery; quad packing and
+viewer settings are integrated separately. No snow-culling changes are included.
 
 Re-saved chunks often have unchanged visible content. This branch compares their
 render-relevant content hashes before scheduling interior tiles again. Border
