@@ -138,18 +138,19 @@ export class BlueMapApp {
     /**
      * Adds addon-owned DOM to the Settings menu. Registering the same id replaces it.
      * @param id {string} A unique, preferably namespaced addon id.
-     * @param section {{title: string, element: Element}}
+     * @param section {{title: string, element: Element, reset?: function(): void}}
      * @returns {function(): void} Removes this registration, unless it has been replaced.
      */
-    registerSettingsSection(id, {title, element}) {
+    registerSettingsSection(id, {title, element, reset}) {
         if (typeof id !== "string" || !id.trim()) throw new TypeError("Settings section id must not be empty");
         if (typeof title !== "string") throw new TypeError("Settings section title must be a string");
         if (!(element instanceof Element)) throw new TypeError("Settings section content must be an Element");
+        if (reset !== undefined && typeof reset !== "function") throw new TypeError("Settings section reset must be a function");
         for (const [otherId, section] of this.settingsSections) {
             if (otherId !== id && section.element === element)
                 throw new Error("This element already belongs to another settings section");
         }
-        const section = {title, element};
+        const section = {title, element, reset};
         this.settingsSections.set(id, section);
         return () => {
             if (this.settingsSections.get(id) === section) this.settingsSections.delete(id);
@@ -698,6 +699,14 @@ export class BlueMapApp {
     }
 
     resetSettings() {
+        for (const [id, section] of [...this.settingsSections]) {
+            if (this.settingsSections.get(id) !== section) continue;
+            try {
+                section.reset?.();
+            } catch (error) {
+                console.error("Failed to reset addon settings:", id, error);
+            }
+        }
         this.saveUserSetting("resetSettings", true);
         location.reload();
     }
